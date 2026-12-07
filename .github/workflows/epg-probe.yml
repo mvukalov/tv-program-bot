@@ -1,0 +1,82 @@
+# Phase 0b throwaway probe: does the unofficial MaxTV API answer a GitHub-hosted runner (data-center IP)?
+# Grabs ONE day for HRT 1/2/3 and reports only counts. No artifacts, no EPG data in logs.
+# Remove after Phase 0b (or replace with the real ingest workflow in Phase 1).
+name: EPG probe (Phase 0b)
+
+on:
+  workflow_dispatch:
+  # workflow_dispatch needs the file on main; this lets one push of the phase branch start a single run.
+  push:
+    branches: [feature/tv-docs-phase-0b]
+    paths: [.github/workflows/epg-probe.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: epg-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out iptv-org/epg
+        uses: actions/checkout@v7
+        with:
+          repository: iptv-org/epg
+          ref: master
+          fetch-depth: 1
+          path: epg
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install grabber dependencies
+        working-directory: epg
+        run: npm ci --no-audit --no-fund
+
+      - name: Write channel list (HRT 1, HRT 2, HRT 3)
+        run: |
+          cat > channels.xml <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channels>
+            <channel site="mojmaxtv.hrvatskitelekom.hr" site_id="274913832105" lang="hr" xmltv_id="">HRT 1</channel>
+            <channel site="mojmaxtv.hrvatskitelekom.hr" site_id="276770344331" lang="hr" xmltv_id="">HRT 2</channel>
+            <channel site="mojmaxtv.hrvatskitelekom.hr" site_id="276771368111" lang="hr" xmltv_id="">HRT 3</channel>
+          </channels>
+          EOF
+
+      - name: Grab one day
+        working-directory: epg
+        run: |
+          start=$(date +%s)
+          npm run grab --- --channels=../channels.xml --output=../guide.xml --days=1 --delay=1000 > ../grab.log 2>&1 || echo "grab exited with $?" >> ../grab.log
+          echo "GRAB_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: Report counts only
+        if: always()
+        run: |
+          count() { [ -f guide.xml ] && grep -c "channel=\"$1\"" guide.xml || echo 0; }
+          errors=$(grep -ciE 'error|429|403|forbidden|timeout|ECONN' grab.log || true)
+          {
+            echo "## EPG probe (MaxTV from GitHub runner)"
+            echo ""
+            echo "| Channel | Programmes (raw) |"
+            echo "|---|---|"
+            echo "| HRT 1 | $(count 274913832105) |"
+            echo "| HRT 2 | $(count 276770344331) |"
+            echo "| HRT 3 | $(count 276771368111) |"
+            echo ""
+            echo "- Grab time: ${GRAB_SECONDS:-n/a} s"
+            echo "- Log lines matching error/429/403/timeout: $errors"
+            echo ""
+            echo "Grabber progress lines:"
+            echo '```'
+            grep -E '\] mojmaxtv|done in|grab exited' grab.log || echo "(no progress lines)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
