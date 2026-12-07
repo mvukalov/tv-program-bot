@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildDayMessage,
+  buildStarredList,
+  croatianPlural,
+  DESC_MAX_CHARS,
+  formatOffset,
+  formatReminder,
+  idsFromKeyboard,
+  parseStarCallback,
+  TELEGRAM_TEXT_LIMIT,
+  truncate,
+} from '../src/core/messages';
+import { at, MIN, prog } from './helpers';
+
+const window = { startHour: 16, endHour: 24 };
+const day = '2026-12-08';
+const items = [
+  prog({ start: '2026-12-08T18:25:00Z', title: 'Nacionalni parkovi iz zraka: Island', desc: 'Kratki opis.' }),
+  prog({
+    start: '2026-12-08T19:15:00Z',
+    channelId: '274913832105',
+    channel: 'HRT 1',
+    title: 'Digitalna klopka',
+    categories: ['Dokumentarni', 'Znanost'],
+    desc: 'x'.repeat(300),
+  }),
+];
+
+describe('buildDayMessage', () => {
+  it('numbers the lines and uses "HH:MM · channel · title (genres) – description"', () => {
+    const msg = buildDayMessage(day, items, new Set(), window);
+    expect(msg.text).toContain('📺 Utorak, 8. 12. · dokumentarci 16–24 h');
+    expect(msg.text).toContain('1. 19:25 · HRT 2 · Nacionalni parkovi iz zraka: Island (Dokumentarni) – Kratki opis.');
+    expect(msg.text).toMatch(/\n2\. 20:15 · HRT 1 · Digitalna klopka \(Dokumentarni, Znanost\) – x+…/);
+    expect(msg.ids).toEqual(items.map((p) => p.id));
+  });
+
+  it('shortens descriptions to about 100 characters', () => {
+    const line = buildDayMessage(day, items, new Set(), window).text.split('\n').find((l) => l.startsWith('2.')) ?? '';
+    const desc = line.split(' – ')[1] ?? '';
+    expect(desc.length).toBeLessThanOrEqual(DESC_MAX_CHARS);
+    expect(desc.endsWith('…')).toBe(true);
+  });
+
+  it('builds ⭐ buttons carrying the programme id, five per row, and ✅ for starred items', () => {
+    const seven = Array.from({ length: 7 }, (_, i) => prog({ start: `2026-12-08T${16 + i}:00:00Z`, title: `D${i}` }));
+    const starred = new Set([seven[1]?.id ?? '']);
+    const msg = buildDayMessage(day, seven, starred, window);
+    expect(msg.keyboard.map((r) => r.length)).toEqual([5, 2]);
+    expect(msg.keyboard[0]?.[0]).toEqual({ text: '⭐ 1', data: `t:${seven[0]?.id}` });
+    expect(msg.keyboard[0]?.[1]).toEqual({ text: '✅ 2', data: `t:${seven[1]?.id}` });
+    expect(msg.text).toContain('\n✅ 2. ');
+  });
+
+  it('keeps callback data within Telegram’s 64-byte limit', () => {
+    const msg = buildDayMessage(day, items, new Set(), window);
+    for (const b of msg.keyboard.flat()) expect(new TextEncoder().encode(b.data).length).toBeLessThanOrEqual(64);
+  });
+
+  it('recovers the listed ids, in number order, from the message keyboard', () => {
+    const msg = buildDayMessage(day, items, new Set(), window);
+    const telegramKeyboard = msg.keyboard.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
+    expect(idsFromKeyboard(telegramKeyboard)).toEqual(msg.ids);
+    expect(idsFromKeyboard([[{ text: 'x', callback_data: 'other' }, { text: 'url' }]])).toEqual([]);
+  });
+
+  it('returns one short line and no keyboard for a day without documentaries', () => {
+    const msg = buildDayMessage(day, [], new Set(), window);
+    expect(msg).toEqual({ text: '📺 Utorak, 8. 12.: nema dokumentaraca u terminu 16–24 h.', keyboard: [], ids: [] });
+  });
+
+  it('drops descriptions first when the text would exceed 4096 characters', () => {
+    const many = Array.from({ length: 30 }, (_, i) =>
+      prog({ start: new Date(at('2026-12-08T15:00:00Z') + i * 15 * MIN).toISOString(), desc: 'y'.repeat(200) }),
+    );
+    const msg = buildDayMessage(day, many, new Set(), window);
+    expect(msg.text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+    expect(msg.ids).toHaveLength(30);
+    expect(msg.text).not.toContain(' – ');
+  });
+
+  it('cuts items from the end with a footer when even short lines exceed the limit, keeping numbering consistent', () => {
+    const many = Array.from({ length: 120 }, (_, i) =>
+      prog({ start: new Date(at('2026-12-08T15:00:00Z') + i * 4 * MIN).toISOString(), title: 'T'.repeat(60) }),
+    );
+    const msg = buildDayMessage(day, many, new Set(), window);
+    expect(msg.text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+    const numbers = msg.text
+      .split('\n')
+      .map((l) => /^(\d+)\. /.exec(l)?.[1])
+      .filter((n): n is string => n !== undefined)
+      .map(Number);
+    expect(numbers).toEqual(Array.from({ length: numbers.length }, (_, i) => i + 1));
+    expect(msg.ids).toHaveLength(numbers.length);
+    expect(msg.keyboard.flat()).toHaveLength(numbers.length);
+    expect(msg.text).toContain(`… i još ${120 - numbers.length} `);
+  });
+});
+
+describe('star callback data', () => {
+  it('parses only t:<id>', () => {
+    expect(parseStarCallback('t:276770344331@1765221900000')).toBe('276770344331@1765221900000');
+    expect(parseStarCallback('t:')).toBeNull();
+    expect(parseStarCallback('x:3')).toBeNull();
+  });
+});
+
+describe('truncate', () => {
+  it('leaves short text alone and cuts long text at a word boundary', () => {
+    expect(truncate('  kratko  ', 100)).toBe('kratko');
+    const out = truncate('riječ '.repeat(40), 100);
+    expect(out.length).toBeLessThanOrEqual(100);
+    expect(out).toMatch(/riječ…$/);
+  });
+});
+
+describe('buildStarredList', () => {
+  const now = at('2026-12-08T19:30:00Z');
+  it('lists upcoming and running starred programmes with start times, hides finished ones', () => {
+    const running = prog({ start: '2026-12-08T19:15:00Z', title: 'U tijeku' });
+    const upcoming = prog({ start: '2026-12-09T19:15:00Z', title: 'Sutra' });
+    const done = prog({ start: '2026-12-07T19:15:00Z', title: 'Jučer' });
+    const text = buildStarredList([upcoming, done, running], now);
+    expect(text).toBe('⭐ Označene emisije:\n\n• uto 8. 12. 20:15 · HRT 2 · U tijeku (u tijeku)\n• sri 9. 12. 20:15 · HRT 2 · Sutra');
+  });
+  it('explains when nothing is starred', () => {
+    expect(buildStarredList([], now)).toMatch(/Nemaš označenih/);
+  });
+});
+
+describe('reminder text and Croatian plurals', () => {
+  it('picks the right plural form', () => {
+    const forms = [1, 2, 4, 5, 11, 12, 14, 21, 22, 25].map((n) => croatianPlural(n, 'one', 'few', 'many'));
+    expect(forms).toEqual(['one', 'few', 'few', 'many', 'many', 'many', 'many', 'one', 'few', 'many']);
+  });
+  it('formats offsets', () => {
+    expect(formatOffset(120)).toBe('2 sata');
+    expect(formatOffset(60)).toBe('1 sat');
+    expect(formatOffset(300)).toBe('5 sati');
+    expect(formatOffset(5)).toBe('5 minuta');
+    expect(formatOffset(3)).toBe('3 minute');
+    expect(formatOffset(1)).toBe('1 minutu');
+    expect(formatOffset(90)).toBe('90 minuta');
+  });
+  it('builds the reminder message with a description snippet', () => {
+    const p = prog({ start: '2026-12-08T19:15:00Z', channel: 'HRT 1', title: 'Digitalna klopka', desc: 'Big tech.' });
+    expect(formatReminder(p, 120)).toBe('⏰ Za 2 sata: 20:15 · HRT 1 · Digitalna klopka\nBig tech.');
+    expect(formatReminder({ ...p, desc: '' }, 5)).toBe('⏰ Za 5 minuta: 20:15 · HRT 1 · Digitalna klopka');
+  });
+});

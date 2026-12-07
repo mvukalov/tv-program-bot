@@ -1,0 +1,13 @@
+# New Feature List
+
+Ideas that are not in the v1 scope. Nothing here is planned until it moves into `context/features/` as a spec.
+
+## From the spec's "Future ideas" (Dec 2026)
+
+- **Thematic grouping** of documentaries (nature, history, science, art, crime, people, sport). Phase 0: the data has no theme genre for HRT documentaries, and keyword rules on title/description were only ~70% correct. Better approach: classify per SERIES once (series repeat weekly), store it in a `series_theme` table, and show unknown series as "new" with theme buttons so the bot learns.
+- **"Follow series" button:** reminders for all future airings of a series (e.g. every "Nacionalni parkovi iz zraka"), plus unfollow.
+- **Films** (add `"film"` to `KINDS`), **other channels** (RTL, Nova TV, Doma TV, RTL 2), **weekends**.
+
+## Mentioned elsewhere in the spec
+
+- Learn `ALWAYS_SHOW` / `ALWAYS_DOC` overrides via Telegram buttons (Classification rule).

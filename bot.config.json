@@ -1,0 +1,19 @@
+{
+  "daysAhead": 5,
+  "windowStartHour": 16,
+  "windowEndHour": 24,
+  "weekdays": [1, 2, 3, 4, 5, 6, 7],
+  "channels": ["HRT 1", "HRT 2", "HRT 3"],
+  "alwaysShow": [
+    "Plodovi Plodova",
+    "Koordinacija",
+    "Fino i vino",
+    "Manjinski mozaik",
+    "Sportsko srce",
+    "Mlade nade",
+    "Moj album",
+    "Skica za portret"
+  ],
+  "alwaysDoc": ["Zov divljine"],
+  "checkIntervalSec": 30
+}

@@ -1,0 +1,5 @@
+_scratch/
+node_modules/
+.env
+data/
+process-notes/
