@@ -14,7 +14,7 @@ Portfolio value is a bonus, not the goal: keep it lean, no over-engineering.
 
 ## Scope (v1)
 
-- Channels: HRT 1, HRT 2, HRT 3. (HRT 4 is out. HRT 3 is NOT yet verified in the data source, see Phase 0b.)
+- Channels: HRT 1, HRT 2, HRT 3. (HRT 4 is out. HRT 3 was verified in Phase 0b, see `PHASE0B_FINDINGS.md`.)
 - Kinds: documentaries only. Films and "emisije" (magazines, news, culture shows) are excluded in v1.
   The set of kinds must be a config value (`KINDS = ["documentary"]`) so adding `"film"` later is a one-line change.
 - Days: Monday to Friday only. Time window: programme START time between 16:00 and 23:59 Europe/Zagreb.
@@ -28,7 +28,7 @@ Portfolio value is a bonus, not the goal: keep it lean, no over-engineering.
 
 - iptv-org/epg grabber for site `mojmaxtv.hrvatskitelekom.hr` (Hrvatski Telekom MaxTV). Unofficial API, be polite:
   one fetch per day, no mass or repeated runs, no public redistribution of the data.
-- Channel site_ids: HRT 1 = 274913832105, HRT 2 = 276770344331, HRT 3 = 276771368111 (unverified), HRT 4 = 276770344339 (out of scope).
+- Channel site_ids: HRT 1 = 274913832105, HRT 2 = 276770344331, HRT 3 = 276771368111, HRT 4 = 276770344339 (out of scope).
 - Verified facts (Phase 0, run on 2026-12-07 from a home IP):
   - The grabber fetches one date per run; descriptions need extra requests per programme (~1,600 requests for 6 channels x 7 days).
   - API returns real data for today + next 6 days. From day +7 only empty "Opis nije dostupan" blocks.
@@ -46,13 +46,16 @@ Evaluate in this order, per deduped programme:
 1. Not on a configured channel, or start not in the window (Mon-Fri 16:00-23:59 Zagreb) -> ignore.
 2. Title (normalized, case-insensitive, text before ":" for series names) in `ALWAYS_SHOW` -> kind `show` (ignored in v1).
 3. Title in `ALWAYS_DOC` -> kind `documentary`.
-4. Category `Film` or title ends with ", film" -> kind `film` (ignored in v1).
+4. Category `Film` or title ends with ", film", AND category `Dokumentarni` is absent -> kind `film` (ignored in v1).
+   A programme labelled both `Film` and `Dokumentarni` is a documentary film: the documentary wins and it goes to rule 5
+   (Phase 0b: "Comizi d'amore, film" on HRT 3 has both labels; films labelled only `Film` stay films).
 5. Category `Dokumentarni` AND (title contains "dokumentarna serija" or "dokument" OR duration >= 45 min) -> kind `documentary`.
 6. Everything else -> kind `show` (ignored in v1).
 
 Initial `ALWAYS_SHOW` seed (Martin to review): Plodovi Plodova, Koordinacija, Fino i vino, Manjinski mozaik,
 Sportsko srce, Mlade nade, Moj album, Skica za portret.
-Initial `ALWAYS_DOC` seed (Martin to review): Zov divljine.
+Initial `ALWAYS_DOC` seed (Martin to review): Zov divljine, Dugi vikendi s Michaelom Portillom.
+(Phase 0b: Portillo episodes run 41-46 min, so the 45-min threshold alone would split the series. The threshold stays 45 min.)
 Both lists live in a plain config file and are easy to edit. Future idea (NOT v1): learn overrides via Telegram buttons.
 
 Reruns (same title shown twice, e.g. HRT 2 evening + HRT 1 late night) are shown as separate entries; the star applies to one specific airing.
@@ -135,6 +138,10 @@ Goals:
 - Worker + D1 project skeleton (Wrangler config, migrations, secrets documented, no secrets in repo).
 - XMLTV/JSON parsing, Zod validation, dedupe, time conversion, classification (rules above, config-driven).
 - `POST /ingest` with Bearer auth. GitHub Actions workflow posts the converted data daily.
+- The workflow logs, per channel, the share of programmes that have a description (numbers only, no EPG data) and emits a
+  warning (GitHub Actions `::warning::` annotation) when the share falls below a configurable threshold (default 90%).
+  Reason (Phase 0b): the grabber silently ignores failed description requests, so a block of the details endpoint would
+  only show up as missing descriptions.
 - Unit tests: dedupe, classification (incl. title suffix, duration threshold, overrides), window/weekday logic in
   Europe/Zagreb including a DST boundary, UTC conversion.
 
