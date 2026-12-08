@@ -35,18 +35,20 @@ const hasCategory = (p: Programme, name: string): boolean =>
 
 /**
  * Classification order (spec): ALWAYS_SHOW → show; ALWAYS_DOC → documentary;
- * category Film or title ending ", film" → film; category Dokumentarni AND
+ * category Film or title ending ", film", without category Dokumentarni → film
+ * (both labels = documentary film, which counts as documentary); category Dokumentarni AND
  * (title mentions "dokumentarna serija"/"dokument" OR duration >= 45 min) → documentary; else show.
- * Channel and time-window filtering happen before this, in digest selection.
+ * Channel and time-window filtering (rule 1) happen before this, see isInWindow.
  */
 export function classify(p: Programme, overrides: ClassifyOverrides): Kind {
   if (titleInList(p.title, overrides.alwaysShow)) return 'show';
   if (titleInList(p.title, overrides.alwaysDoc)) return 'documentary';
 
   const title = normaliseTitle(p.title);
-  if (hasCategory(p, FILM_CATEGORY) || title.endsWith(', film')) return 'film';
+  const isDocCategory = hasCategory(p, DOC_CATEGORY);
+  if (!isDocCategory && (hasCategory(p, FILM_CATEGORY) || title.endsWith(', film'))) return 'film';
 
-  if (hasCategory(p, DOC_CATEGORY)) {
+  if (isDocCategory) {
     if (DOC_TITLE_KEYWORDS.some((k) => title.includes(k))) return 'documentary';
     if (p.stop - p.start >= MIN_DOC_DURATION_MIN * 60_000) return 'documentary';
   }
