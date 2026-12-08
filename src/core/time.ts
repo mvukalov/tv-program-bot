@@ -49,6 +49,22 @@ export function offsetMs(ms: number): number {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - wholeSecond;
 }
 
+/**
+ * Memoises a function of the Zagreb wall clock per UTC hour: fn gets the start of the UTC hour, one call per hour.
+ * Zagreb's offset is a whole number of hours and changes only on a UTC hour boundary, so the local date, weekday
+ * and hour are the same for every instant of one UTC hour. Saves Intl calls on the Worker's cold start (10 ms CPU).
+ */
+export function hourlyCache<T>(fn: (hourStart: number) => T): (ms: number) => T {
+  const cache = new Map<number, T>();
+  return (ms) => {
+    const hour = Math.floor(ms / HOUR_MS);
+    if (cache.has(hour)) return cache.get(hour) as T;
+    const value = fn(hour * HOUR_MS);
+    cache.set(hour, value);
+    return value;
+  };
+}
+
 const pad = (n: number): string => String(n).padStart(2, '0');
 
 export function parseDayKey(key: string): { year: number; month: number; day: number } {

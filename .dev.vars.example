@@ -1,4 +1,12 @@
-# Copy to .dev.vars for `npm run worker:dev` (never commit .dev.vars).
-# Any random value of at least 32 characters, e.g. `openssl rand -hex 32`. Production uses `wrangler secret put INGEST_SECRET`.
-INGEST_SECRET=/1C3Fntj4LvB2GaAv11UmzsUaY3tSBozE8nqT5/bmYs=
+# Copy to .dev.vars for `npm run worker:dev` (never commit .dev.vars). Replace every change-me.
+# Production uses `npx wrangler secret put <NAME>` for each of these.
 
+# Random, at least 32 characters: `openssl rand -hex 32`.
+INGEST_SECRET=change-me
+
+# From @BotFather.
+TELEGRAM_BOT_TOKEN=change-me
+# Random, 32-256 characters of A-Z, a-z, 0-9, _ and - (`openssl rand -hex 32` fits).
+TELEGRAM_WEBHOOK_SECRET=change-me
+# Your private chat id with the bot (numeric), read once via getUpdates (see README).
+TELEGRAM_CHAT_ID=change-me

@@ -16,5 +16,6 @@
     "Skica za portret"
   ],
   "alwaysDoc": ["Zov divljine", "Dugi vikendi s Michaelom Portillom"],
-  "checkIntervalSec": 30
+  "checkIntervalSec": 30,
+  "digestHour": 19
 }

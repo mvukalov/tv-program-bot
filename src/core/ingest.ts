@@ -1,7 +1,8 @@
 import * as z from 'zod/mini';
 import { classify, type ClassifyOverrides, type Kind } from './classify';
+import { KIND_VALUES } from './config';
 import { dedupe } from './dedupe';
-import { isInWindow, type DigestWindow } from './digest';
+import { isInWindow, windowFilter, type DigestWindow } from './digest';
 import { dayKeyOf, MINUTE_MS } from './time';
 import { compareProgrammes, programmeId, type Programme } from './types';
 
@@ -76,8 +77,10 @@ export const passesRule1 = (p: Programme, rules: IngestRules): boolean =>
 
 /** Dedupe, drop everything that fails rule 1, classify the rest (rules 2-6). All kinds are kept. */
 export function selectForIngest(programmes: readonly Programme[], rules: IngestRules): ClassifiedProgramme[] {
+  // Same as passesRule1, with one Intl call per UTC hour instead of per programme (Worker cold-start CPU).
+  const inWindow = windowFilter(rules.weekdays, rules.window);
   return dedupe(programmes)
-    .filter((p) => passesRule1(p, rules))
+    .filter((p) => rules.channels.includes(p.channel) && inWindow(p.start))
     .map((programme) => ({ programme, kind: classify(programme, rules.overrides) }));
 }
 
@@ -105,19 +108,73 @@ export function groupByLocalDay(selected: readonly ClassifiedProgramme[]): Inges
     .map(([dayKey, items]) => ({ dayKey, items: items.sort((a, b) => compareProgrammes(a.programme, b.programme)) }));
 }
 
-/** A row of the D1 `programmes` table. */
-export interface ProgrammeRow {
-  id: string;
+export interface IngestBatch {
+  /** Europe/Zagreb calendar day, "YYYY-MM-DD". */
+  dayKey: string;
+  /** Channel display name, e.g. "HRT 1". */
   channel: string;
-  start_utc: string;
-  end_utc: string;
-  title: string;
-  description: string;
+  /** Programmes of that channel starting on that local day, in start order. */
+  items: ClassifiedProgramme[];
+}
+
+/**
+ * One batch per (channel, Zagreb day), ordered by day, then channel. The ingest script sends one POST per batch:
+ * a third of a day per request keeps the Worker's cold start under the 10 ms CPU limit. The Worker prunes by the
+ * same (channel, day) pairs, so a batch never touches another channel's rows.
+ */
+export function groupByChannelDay(selected: readonly ClassifiedProgramme[]): IngestBatch[] {
+  return groupByLocalDay(selected).flatMap(({ dayKey, items }) => {
+    const byChannel = new Map<string, ClassifiedProgramme[]>();
+    for (const s of items) {
+      const list = byChannel.get(s.programme.channel);
+      if (list) list.push(s);
+      else byChannel.set(s.programme.channel, [s]);
+    }
+    return [...byChannel.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, 'hr'))
+      .map(([channel, list]) => ({ dayKey, channel, items: list }));
+  });
+}
+
+/** A row of the D1 `programmes` table, validated when read back (zod/mini: Worker path). */
+export const ProgrammeRowSchema = z.object({
+  id: z.string(),
+  channel: z.string(),
+  start_utc: z.string(),
+  end_utc: z.string(),
+  title: z.string(),
+  description: z.string(),
   /** JSON array of category names. */
-  genres: string;
-  duration_min: number;
-  kind: Kind;
-  updated_at: string;
+  genres: z.string(),
+  duration_min: z.number(),
+  kind: z.enum(KIND_VALUES),
+  updated_at: z.string(),
+});
+
+export type ProgrammeRow = z.infer<typeof ProgrammeRowSchema>;
+
+const GenresSchema = z.array(z.string());
+
+/** D1 row back to the domain type. channelId is the id's prefix ("<channelId>|<startUtc>"); bad genres JSON gives []. */
+export function rowToProgramme(row: ProgrammeRow): Programme {
+  let genres: unknown = [];
+  try {
+    genres = JSON.parse(row.genres);
+  } catch {
+    // Written by toProgrammeRow, so this should not happen; an empty category list only drops the "(Dokumentarni)" label.
+    genres = [];
+  }
+  const categories = GenresSchema.safeParse(genres);
+  return {
+    id: row.id,
+    channelId: row.id.slice(0, Math.max(0, row.id.indexOf('|'))),
+    channel: row.channel,
+    title: row.title,
+    desc: row.description,
+    categories: categories.success ? categories.data : [],
+    start: Date.parse(row.start_utc),
+    stop: Date.parse(row.end_utc),
+  };
 }
 
 export function toProgrammeRow({ programme: p, kind }: ClassifiedProgramme, now: number): ProgrammeRow {

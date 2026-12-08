@@ -19,7 +19,8 @@
     "types:worker": "wrangler types src/worker/worker-configuration.d.ts > /dev/null",
     "db:migrate:local": "wrangler d1 migrations apply tv-program-bot --local",
     "db:migrate:remote": "wrangler d1 migrations apply tv-program-bot --remote",
-    "ingest": "tsx scripts/ingest.ts"
+    "ingest": "tsx scripts/ingest.ts",
+    "webhook:set": "node --env-file-if-exists=.env --import tsx scripts/set-webhook.ts"
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.1",

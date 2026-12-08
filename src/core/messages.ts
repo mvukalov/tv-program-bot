@@ -48,6 +48,15 @@ export function idsFromKeyboard(rows: ReadonlyArray<ReadonlyArray<object>>): str
   });
 }
 
+/**
+ * The programmes of a message in its keyboard's order (ids from idsFromKeyboard). Ids no longer stored are dropped,
+ * so a rebuilt message keeps the order of what still exists.
+ */
+export function itemsForIds(ids: readonly string[], programmes: readonly Programme[]): Programme[] {
+  const byId = new Map(programmes.map((p) => [p.id, p]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
 /** Shortens text to at most `max` characters at a word boundary, ending with "…". */
 export function truncate(text: string, max: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -112,10 +121,10 @@ export function buildDayMessage(
   return { text, keyboard: keyboardFor(shown, starred), ids: shown.map((p) => p.id) };
 }
 
-/** /moji: starred programmes that have not ended yet, with start times. */
+/** /tjedan (Worker) and /moji (prototype): starred programmes that have not ended yet, with start times. */
 export function buildStarredList(programmes: readonly Programme[], now: number, limit = TELEGRAM_TEXT_LIMIT): string {
   const upcoming = programmes.filter((p) => p.stop > now).sort(compareProgrammes);
-  if (upcoming.length === 0) return 'Nemaš označenih emisija koje tek dolaze. Pošalji /tjedan i označi ⭐.';
+  if (upcoming.length === 0) return 'Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ⭐.';
 
   const header = '⭐ Označene emisije:';
   const lines = upcoming.map(
@@ -158,3 +167,21 @@ export function formatReminder(p: Programme, offsetMin: number): string {
   const head = `⏰ Za ${formatOffset(offsetMin)}: ${formatTime(p.start)} · ${p.channel} · ${p.title}`;
   return p.desc ? `${head}\n${truncate(p.desc, DESC_MAX_CHARS)}` : head;
 }
+
+/** Bot texts (Croatian). */
+export const TEXT = {
+  start:
+    'Bok! Svake nedjelje u 19 h šaljem dokumentarce s HRT 1, 2 i 3 za radne dane (16–24 h). ' +
+    'Označi ⭐ one koje želiš gledati.\n\n' +
+    '/danas – današnji dokumentarci koji tek dolaze\n' +
+    '/tjedan – tvoje označene emisije koje tek dolaze\n' +
+    '/digest – pregled za sljedećih 5 radnih dana, odmah',
+  unknown: 'Ne razumijem. Naredbe: /danas, /tjedan, /digest, /start.',
+  weekend: 'Danas je vikend, bot prati samo radne dane.',
+  staleData: 'Raspored nije svježe učitan, pa pregled može biti nepotpun. Provjeri dnevni ingest u GitHub Actions.',
+  starAdded: '⭐ Označeno',
+  starRemoved: 'Uklonjeno',
+  programmeMissing: 'Taj termin više ne postoji',
+  programmeStarted: 'Već je počelo',
+  error: 'Nešto nije uspjelo, pokušaj ponovno.',
+} as const;

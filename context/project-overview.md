@@ -15,7 +15,7 @@ Not a public product. Everything runs for free and unattended. Portfolio value i
 | Language | TypeScript, strict |
 | Runtime | Cloudflare Workers (free plan) + Wrangler |
 | Routing | Hono |
-| Telegram | grammY (webhook) |
+| Telegram | Worker: minimal fetch client for the Bot API (webhook); grammY only in the Node prototype |
 | Storage | D1 (SQLite), plain SQL, no ORM |
 | Validation | Zod |
 | XMLTV parsing | fast-xml-parser |
@@ -28,11 +28,11 @@ Not a public product. Everything runs for free and unattended. Portfolio value i
 GitHub Actions (daily cron + manual)
   -> iptv-org/epg grabber, 7 days, polite
   -> XMLTV -> JSON (dedupe, rule 1, classify)
-  -> POST /ingest (Bearer secret), one request per Zagreb day
+  -> POST /ingest (Bearer secret), one request per (channel, Zagreb day)
 
 Cloudflare Worker
   POST /ingest     Zod validation, dedupe, classify, upsert into D1
-  POST /telegram   grammY webhook, secret_token header check, owner chat id only
+  POST /telegram   webhook (fetch client), secret_token header check, owner chat id only
   scheduled        Sunday digest (hourly on Sundays, acts at the configured Zagreb hour) + reminder check every minute
 
 D1: programmes, starred, meta
@@ -64,7 +64,7 @@ Out of scope for v1: see the spec's Constraints and `context/new-feature-list.md
 - Phases 0 and 0b done (PR #1). Phase 1 done (PR #2): ingest and storage.
 - Git repository on GitHub (private), CI in `.github/workflows/ci.yml` (typecheck, lint, test, build), daily ingest in `.github/workflows/ingest.yml`.
 - Cloudflare Worker in `src/worker` (Hono, `POST /ingest`, D1 via `migrations/`); the ingest script in `scripts/ingest.ts` runs in Actions. Shared pure logic in `src/core`, tests in `test/`.
-- Worker CPU (Free: 10 ms per request): the Worker uses `zod/mini` and `minify`, and the script sends one POST per day. Measured 8 ms cold, 3-4 ms warm. Keep Worker-reachable code free of full `zod`.
+- Worker CPU (Free: 10 ms per request): the Worker uses `zod/mini` and `minify`, does not use grammY (a minimal fetch client instead; grammY measured 22-34 ms cold), and the script sends one POST per (channel, Zagreb day), 15 a day (Phase 2; one POST per day measured 11-12 ms cold). Keep Worker-reachable code free of full `zod`. Measured Phase 2: Telegram 5-9 ms, cold star tap 14 ms (accepted, rare), cold ingest 10 ms; check Workers Metrics > Errors > Exceeded CPU Time Limits.
 - The local Node prototype in `src/app` (grammY long polling, JSON state file) still exists and is replaced by the Worker over Phases 2-3.
-- Intentional prototype settings: `bot.config.json` has `weekdays` 1-7 for the prototype; the Worker uses Mon-Fri from `wrangler.jsonc` `vars.WEEKDAYS`. Phase 2 sets the prototype value to 1-5. Do not flag or change it before then.
+- Intentional prototype setting: `bot.config.json` has `weekdays` 1-7 for the prototype and stays that way (decided in Phase 2); the Worker uses Mon-Fri from `wrangler.jsonc` `vars.WEEKDAYS`. Do not flag or change it.
 - All quality gate scripts exist: `lint` (oxlint), `typecheck`, `test`, `build` (`wrangler deploy --dry-run`).

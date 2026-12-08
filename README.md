@@ -4,7 +4,7 @@ Personal Telegram bot: every Sunday evening it lists the documentaries on HRT 1/
 (Mon-Fri, start 16:00-23:59 Europe/Zagreb), and reminds me 2 hours and 5 minutes before the ones I star.
 Single user, free tier only. Spec: `context/features/tv-docs-bot-spec.md`.
 
-Status: Phase 1 (ingest and storage). Telegram (Phase 2) and reminders (Phase 3) are not built yet.
+Status: Phase 2 (sync by day, Telegram commands, Sunday digest, stars). Reminders (Phase 3) are not built yet.
 
 ## How it fits together
 
@@ -12,10 +12,13 @@ Status: Phase 1 (ingest and storage). Telegram (Phase 2) and reminders (Phase 3)
 GitHub Actions (.github/workflows/ingest.yml, daily 03:30 UTC + manual)
   -> iptv-org/epg grabber (pinned commit), HRT 1/2/3, 7 days
   -> scripts/ingest.ts: XMLTV -> dedupe, rule 1, classify -> JSON (+ description share per channel)
-  -> POST /ingest (Bearer INGEST_SECRET), one request per Zagreb day (Worker CPU limit)
+  -> POST /ingest (Bearer INGEST_SECRET), one request per (channel, Zagreb day), 15 a day (Worker CPU limit)
 
 Cloudflare Worker (src/worker)
-  POST /ingest  Zod validation, dedupe, rule 1, classification, idempotent upsert into D1
+  POST /ingest    Zod validation, dedupe, rule 1, classification, idempotent upsert into D1,
+                  then sync by day: stale rows of each (channel, Zagreb day) in the payload are deleted, never starred ones
+  POST /telegram  webhook (secret_token header, fetch-based Bot API client), owner chat only: /start, /danas, /tjedan, /digest, stars
+  scheduled       hourly on Sundays (UTC): the digest, from digestHour Zagreb time, one message per weekday
 D1: programmes, starred, meta (migrations/)
 ```
 
@@ -26,12 +29,13 @@ Pure logic lives in `src/core` and is shared by the Worker, the ingest script an
 | What | Where |
 |---|---|
 | Channels, time window, `kinds`, `alwaysShow` / `alwaysDoc` | `bot.config.json` |
+| Sunday digest hour (Zagreb, default 19) and days per digest (`daysAhead`, weekdays) | `bot.config.json` → `digestHour`, `daysAhead` |
 | Weekdays kept by the Worker (Mon-Fri) | `wrangler.jsonc` → `vars.WEEKDAYS` |
 | Weekdays kept by the ingest script | `.github/workflows/ingest.yml` → `WEEKDAYS` |
 | Description-share warning threshold | GitHub Actions variable `DESC_SHARE_MIN` (optional, default `0.9`) |
 | Channels to grab | `epg/channels.xml` |
 
-`bot.config.json` `weekdays` is used only by the Node prototype (1-7 on purpose until Phase 2).
+`bot.config.json` `weekdays` is used only by the Node prototype (1-7 on purpose); the Worker uses `vars.WEEKDAYS`.
 
 `bot.config.json` is bundled into the Worker at build time: after changing it (e.g. `alwaysShow` / `alwaysDoc`),
 run `npm run deploy`. The ingest workflow reads the file from the repo on every run, so it picks up changes after merge.
@@ -42,6 +46,9 @@ run `npm run deploy`. The ingest workflow reads the file from the repo on every 
 |---|---|---|
 | `INGEST_SECRET` | Worker secret (`wrangler secret put INGEST_SECRET`) and GitHub Actions secret | random, at least 32 chars (`openssl rand -hex 32`) |
 | `INGEST_URL` | GitHub Actions secret | `https://<worker>.<subdomain>.workers.dev/ingest` |
+| `TELEGRAM_BOT_TOKEN` | Worker secret | from @BotFather |
+| `TELEGRAM_WEBHOOK_SECRET` | Worker secret | random, 32+ chars of `A-Z a-z 0-9 _ -` (`openssl rand -hex 32`) |
+| `TELEGRAM_CHAT_ID` | Worker secret | your private chat id with the bot (numeric) |
 
 Locally: copy `.dev.vars.example` to `.dev.vars` (gitignored) for `npm run worker:dev`.
 
@@ -56,6 +63,29 @@ Locally: copy `.dev.vars.example` to `.dev.vars` (gitignored) for `npm run worke
 7. Run the "EPG ingest" workflow once by hand (Actions → EPG ingest → Run workflow), then check the log and
    `npx wrangler tail` for the `ingest: received …, stored …` line. Do not start it again while it runs.
 
+## CPU limit (Workers Free: 10 ms per request)
+
+Measured in Phase 2: Telegram commands 5-9 ms, a star tap on a cold isolate 14 ms (accepted, rare), cold ingest 10 ms
+per (channel, day) POST. Check Cloudflare dashboard → Workers → tv-program-bot → Metrics → Errors →
+"Exceeded CPU Time Limits" now and then. Keep grammY and full `zod` out of the Worker.
+
+## Telegram setup (once, by hand)
+
+Never paste the token, the webhook secret or `getUpdates` output anywhere public.
+
+1. Create the bot with @BotFather (`/newbot`) and keep the token private.
+2. Open the chat with the new bot and press Start.
+3. Read your chat id once, BEFORE the webhook exists (`getUpdates` stops working while a webhook is set):
+   `curl -s "https://api.telegram.org/bot<TOKEN>/getUpdates"` and take `result[0].message.chat.id`.
+4. Set the Worker secrets (each prompts for the value):
+   `npx wrangler secret put TELEGRAM_BOT_TOKEN`, `npx wrangler secret put TELEGRAM_WEBHOOK_SECRET`,
+   `npx wrangler secret put TELEGRAM_CHAT_ID`.
+5. `npm run deploy`.
+6. Put `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (same value as the secret) and
+   `WEBHOOK_URL=https://<worker>.<subdomain>.workers.dev/telegram` into `.env`, then run `npm run webhook:set` once.
+   It prints `ok` or Telegram's error description.
+7. Send `/start` to the bot. Messages from any other chat get no answer.
+
 ## Commands
 
 ```
@@ -69,5 +99,6 @@ npm run db:migrate:remote
 npm run deploy
 npm run types:worker       # regenerate src/worker/worker-configuration.d.ts (gitignored; typecheck runs it)
 DRY_RUN=1 npm run ingest -- <guide.xml>   # parse and report locally, no POST
+npm run webhook:set        # one-off: register the Telegram webhook (reads .env)
 npm run dev                # local Node prototype (long polling, see .env.example)
 ```

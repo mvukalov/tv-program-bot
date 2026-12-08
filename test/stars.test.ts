@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { buildDayMessage, idsFromKeyboard, itemsForIds, TELEGRAM_TEXT_LIMIT } from '../src/core/messages';
+import { toggleStar } from '../src/core/stars';
+import { at, prog } from './helpers';
+
+const now = at('2026-12-08T12:00:00Z');
+const WINDOW = { startHour: 16, endHour: 24 };
+
+describe('toggleStar', () => {
+  const future = { start: at('2026-12-08T19:00:00Z') };
+  const past = { start: at('2026-12-08T11:00:00Z') };
+
+  it('adds a star to an upcoming programme', () => {
+    expect(toggleStar({ programme: future, isStarred: false, now })).toEqual({ action: 'add' });
+  });
+
+  it('removes an existing star, also after the programme started', () => {
+    expect(toggleStar({ programme: future, isStarred: true, now })).toEqual({ action: 'remove' });
+    expect(toggleStar({ programme: past, isStarred: true, now })).toEqual({ action: 'remove' });
+  });
+
+  it('refuses a programme that is no longer stored', () => {
+    expect(toggleStar({ programme: null, isStarred: false, now })).toEqual({ action: 'missing' });
+  });
+
+  it('refuses a programme that already started (start == now counts as started)', () => {
+    expect(toggleStar({ programme: past, isStarred: false, now })).toEqual({ action: 'started' });
+    expect(toggleStar({ programme: { start: now }, isStarred: false, now })).toEqual({ action: 'started' });
+  });
+
+  it('double tap: two toggles return to the first state', () => {
+    let starred = false;
+    for (let i = 0; i < 2; i++) {
+      const d = toggleStar({ programme: future, isStarred: starred, now });
+      starred = d.action === 'add';
+    }
+    expect(starred).toBe(false);
+  });
+});
+
+describe('message rebuild after a toggle', () => {
+  const items = ['15:10', '17:00', '18:30', '19:15', '20:00', '21:40'].map((t, i) =>
+    prog({ start: `2026-12-08T${t}:00Z`, title: `Dokumentarac ${i + 1}` }),
+  );
+  const toTelegram = (rows: { text: string; data: string }[][]) =>
+    rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
+
+  it('keeps the numbering from the keyboard and shows ✅ on the starred item', () => {
+    const original = buildDayMessage('2026-12-08', items, new Set(), WINDOW);
+    const ids = idsFromKeyboard(toTelegram(original.keyboard));
+    expect(ids).toEqual(items.map((p) => p.id));
+
+    const starredId = items[3]!.id;
+    const rebuilt = buildDayMessage('2026-12-08', itemsForIds(ids, [...items].reverse()), new Set([starredId]), WINDOW);
+
+    expect(rebuilt.ids).toEqual(original.ids);
+    expect(rebuilt.text).toContain('✅ 4. ');
+    expect(rebuilt.text.match(/✅/g)).toHaveLength(1);
+    expect(rebuilt.keyboard.flat().map((b) => b.text)).toEqual(['⭐ 1', '⭐ 2', '⭐ 3', '✅ 4', '⭐ 5', '⭐ 6']);
+    expect(rebuilt.text.replace('✅ ', '')).toBe(original.text);
+  });
+
+  it('stays under the Telegram limit with many starred items and long descriptions', () => {
+    const many = Array.from({ length: 40 }, (_, i) =>
+      prog({ start: new Date(at('2026-12-08T15:00:00Z') + i * 6 * 60_000).toISOString(), desc: 'Opis '.repeat(200) }),
+    );
+    const rebuilt = buildDayMessage('2026-12-08', many, new Set(many.map((p) => p.id)), WINDOW);
+    expect(rebuilt.text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+    expect(rebuilt.keyboard.flat().every((b) => b.text.startsWith('✅'))).toBe(true);
+  });
+});
+
+describe('itemsForIds', () => {
+  const a = prog({ start: '2026-12-08T17:00:00Z', title: 'A' });
+  const b = prog({ start: '2026-12-08T18:00:00Z', title: 'B' });
+  const c = prog({ start: '2026-12-08T19:00:00Z', title: 'C' });
+
+  it('follows the keyboard order, not the order the rows came from D1', () => {
+    expect(itemsForIds([c.id, a.id, b.id], [a, b, c]).map((p) => p.title)).toEqual(['C', 'A', 'B']);
+  });
+
+  it('drops ids no longer stored (pruned) and keeps the rest in order', () => {
+    expect(itemsForIds([a.id, b.id, c.id], [c, a]).map((p) => p.title)).toEqual(['A', 'C']);
+    expect(itemsForIds([a.id], [])).toEqual([]);
+  });
+});
