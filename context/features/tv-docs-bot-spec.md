@@ -66,23 +66,27 @@ Reruns (same title shown twice, e.g. HRT 2 evening + HRT 1 late night) are shown
 GitHub Actions (cron, daily + manual)
   -> runs iptv-org/epg grabber for my channels, 7 days (day-by-day, polite)
   -> converts XMLTV to JSON (dedupe, rule 1, classification already applied)
-  -> POST /ingest (Bearer secret) to the Worker, one request per Europe/Zagreb day, sent one after another
+  -> POST /ingest (Bearer secret) to the Worker, one request per (channel, Europe/Zagreb day), sent one after another
 
 Cloudflare Worker (free plan)
   - POST /ingest            validate with Zod, dedupe, classify, upsert into D1
-  - POST /telegram          Telegram webhook (grammY), secret-token header check, only my chat id
+  - POST /telegram          Telegram webhook (minimal fetch client, see below), secret-token header check, only my chat id
   - scheduled (cron)        a) Sunday digest  b) reminder check every minute
 D1 (SQLite): programmes, starred, meta
 ```
 
-Stack: TypeScript (strict), Cloudflare Workers + Wrangler, Hono (routing), grammY (Telegram),
-D1 with plain SQL (no ORM), fast-xml-parser, Zod, Vitest.
+Stack: TypeScript (strict), Cloudflare Workers + Wrangler, Hono (routing), a minimal fetch-based Telegram client in the Worker
+(grammY only in the local Node prototype), D1 with plain SQL (no ORM), fast-xml-parser, Zod, Vitest.
+Phase 2 decision: grammY in the Worker made cold Telegram requests 22-34 ms CPU (Workers Free allows 10 ms), so the
+Worker calls the Bot API (sendMessage, editMessageText, answerCallbackQuery) with fetch; setWebhook is a one-off script.
 
 Free-plan facts to respect (verified 2026-12): Workers Free 100k requests/day, 5 cron triggers per account,
 cron expressions are evaluated in UTC (no time zone setting), D1 free tier has daily row read/write limits
 (queries fail when exceeded). Keep queries small and indexed.
 Workers Free allows 10 ms CPU per request (Phase 1, measured 2026-12-08): one POST with the whole week (173 programmes)
-used 15-22 ms, so the ingest is split into one POST per day (8 ms cold, 3-4 ms warm).
+used 15-22 ms, so the ingest is split into one POST per day (8 ms cold, 3-4 ms warm). Phase 2 (prune, then the larger
+Telegram bundle) raised the cold start to 11-12 ms, so since Phase 2 the script sends one POST per (channel, day):
+15 POSTs a day for 5 days and 3 channels.
 
 ### Time handling (important)
 
