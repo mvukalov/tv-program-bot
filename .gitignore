@@ -3,3 +3,7 @@ node_modules/
 .env
 data/
 process-notes/
+.dev.vars
+dist/
+.wrangler/
+src/worker/worker-configuration.d.ts

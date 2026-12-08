@@ -1,0 +1,18 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "oxc", "import"],
+  "ignorePatterns": ["_scratch", "dist", ".wrangler", "node_modules", "src/worker/worker-configuration.d.ts"],
+  "rules": {
+    "import/no-default-export": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/ban-ts-comment": ["error", { "ts-expect-error": "allow-with-description" }]
+  },
+  "overrides": [
+    {
+      "files": ["*.config.ts", "src/worker/index.ts"],
+      "rules": {
+        "import/no-default-export": "off"
+      }
+    }
+  ]
+}
