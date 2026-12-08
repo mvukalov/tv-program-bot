@@ -65,8 +65,8 @@ Reruns (same title shown twice, e.g. HRT 2 evening + HRT 1 late night) are shown
 ```
 GitHub Actions (cron, daily + manual)
   -> runs iptv-org/epg grabber for my channels, 7 days (day-by-day, polite)
-  -> converts XMLTV to JSON
-  -> POST /ingest (Bearer secret) to the Worker
+  -> converts XMLTV to JSON (dedupe, rule 1, classification already applied)
+  -> POST /ingest (Bearer secret) to the Worker, one request per Europe/Zagreb day, sent one after another
 
 Cloudflare Worker (free plan)
   - POST /ingest            validate with Zod, dedupe, classify, upsert into D1
@@ -81,6 +81,8 @@ D1 with plain SQL (no ORM), fast-xml-parser, Zod, Vitest.
 Free-plan facts to respect (verified 2026-12): Workers Free 100k requests/day, 5 cron triggers per account,
 cron expressions are evaluated in UTC (no time zone setting), D1 free tier has daily row read/write limits
 (queries fail when exceeded). Keep queries small and indexed.
+Workers Free allows 10 ms CPU per request (Phase 1, measured 2026-12-08): one POST with the whole week (173 programmes)
+used 15-22 ms, so the ingest is split into one POST per day (8 ms cold, 3-4 ms warm).
 
 ### Time handling (important)
 

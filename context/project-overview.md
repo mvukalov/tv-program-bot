@@ -27,8 +27,8 @@ Not a public product. Everything runs for free and unattended. Portfolio value i
 ```
 GitHub Actions (daily cron + manual)
   -> iptv-org/epg grabber, 7 days, polite
-  -> XMLTV -> JSON
-  -> POST /ingest (Bearer secret)
+  -> XMLTV -> JSON (dedupe, rule 1, classify)
+  -> POST /ingest (Bearer secret), one request per Zagreb day
 
 Cloudflare Worker
   POST /ingest     Zod validation, dedupe, classify, upsert into D1
@@ -61,7 +61,10 @@ Out of scope for v1: see the spec's Constraints and `context/new-feature-list.md
 
 ## 6. Current state (Dec 2026)
 
-- Phase 0 done. No git repository yet, no CI, no Worker.
-- A local Node prototype exists: pure logic in `src/core` with Vitest tests in `test/`, and a Node runtime in `src/app` (grammY long polling, JSON state file, `bot.config.json`). The core is meant to carry over to the Worker; `src/app` is replaced.
-- Intentional prototype settings: `bot.config.json` has `weekdays` 1-7 for testing; Phase 2 sets it to 1-5 (Mon-Fri). Do not flag or change it before then.
-- `lint` and `build` scripts do not exist yet; they arrive with Phase 1.
+- Phases 0 and 0b done (PR #1). Phase 1 (ingest and storage) is on `feature/tv-docs-phase-1`.
+- Git repository on GitHub (private), CI in `.github/workflows/ci.yml` (typecheck, lint, test, build), daily ingest in `.github/workflows/ingest.yml`.
+- Cloudflare Worker in `src/worker` (Hono, `POST /ingest`, D1 via `migrations/`); the ingest script in `scripts/ingest.ts` runs in Actions. Shared pure logic in `src/core`, tests in `test/`.
+- Worker CPU (Free: 10 ms per request): the Worker uses `zod/mini` and `minify`, and the script sends one POST per day. Measured 8 ms cold, 3-4 ms warm. Keep Worker-reachable code free of full `zod`.
+- The local Node prototype in `src/app` (grammY long polling, JSON state file) still exists and is replaced by the Worker over Phases 2-3.
+- Intentional prototype settings: `bot.config.json` has `weekdays` 1-7 for the prototype; the Worker uses Mon-Fri from `wrangler.jsonc` `vars.WEEKDAYS`. Phase 2 sets the prototype value to 1-5. Do not flag or change it before then.
+- All quality gate scripts exist: `lint` (oxlint), `typecheck`, `test`, `build` (`wrangler deploy --dry-run`).

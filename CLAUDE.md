@@ -21,6 +21,10 @@ Also relevant when the task touches them:
 ```
 src/core        pure TypeScript: parsing, dedupe, classification, time/window, digest, reminders, messages
 src/app         local Node prototype runtime (long polling, JSON state file), replaced by the Worker in Phase 1-3
+src/worker      Cloudflare Worker (Hono, D1), own tsconfig with generated Worker types
+scripts/        Node scripts run by GitHub Actions (ingest.ts)
+migrations/     D1 migrations (Wrangler)
+epg/            grabber channel list for the ingest workflow
 test/           Vitest unit tests (*.test.ts) and shared helpers
 context/        project knowledge and specs
 _scratch/       gitignored: cloned iptv-org/epg grabber and its output, never edited as project code
@@ -35,8 +39,8 @@ Package manager is npm. Run from the repo root.
 npm run dev        # local Node prototype (needs .env, see .env.example)
 npm run typecheck  # tsc --noEmit
 npm test           # vitest run
-npm run lint       # not set up yet (added with Phase 1)
-npm run build      # not set up yet (added with Phase 1, Wrangler)
+npm run lint       # oxlint (.oxlintrc.json)
+npm run build      # wrangler deploy --dry-run --outdir dist
 ```
 
 Quality gate before every commit: lint, typecheck, test, build. A script that does not exist yet is reported as `NOT SET UP YET (skipped)` and does not block; a script that exists must pass.
