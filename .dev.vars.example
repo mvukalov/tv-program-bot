@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `npm run worker:dev` (never commit .dev.vars).
+# Any random value of at least 32 characters, e.g. `openssl rand -hex 32`. Production uses `wrangler secret put INGEST_SECRET`.
+INGEST_SECRET=/1C3Fntj4LvB2GaAv11UmzsUaY3tSBozE8nqT5/bmYs=
+
