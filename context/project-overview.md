@@ -61,7 +61,7 @@ Out of scope for v1: see the spec's Constraints and `context/new-feature-list.md
 
 ## 6. Current state (Dec 2026)
 
-- Phases 0 and 0b done (PR #1). Phase 1 (ingest and storage) is on `feature/tv-docs-phase-1`.
+- Phases 0 and 0b done (PR #1). Phase 1 done (PR #2): ingest and storage.
 - Git repository on GitHub (private), CI in `.github/workflows/ci.yml` (typecheck, lint, test, build), daily ingest in `.github/workflows/ingest.yml`.
 - Cloudflare Worker in `src/worker` (Hono, `POST /ingest`, D1 via `migrations/`); the ingest script in `scripts/ingest.ts` runs in Actions. Shared pure logic in `src/core`, tests in `test/`.
 - Worker CPU (Free: 10 ms per request): the Worker uses `zod/mini` and `minify`, and the script sends one POST per day. Measured 8 ms cold, 3-4 ms warm. Keep Worker-reachable code free of full `zod`.
