@@ -1,5 +1,5 @@
 import { isDocumentary, type ClassifyOverrides } from './classify';
-import { addDays, dayKeyOf, isoWeekday, localToUtc } from './time';
+import { addDays, dayKeyOf, isoWeekday, isoWeekdayOf, localParts, localToUtc } from './time';
 import { compareProgrammes, type Programme } from './types';
 
 export interface DigestWindow {
@@ -25,6 +25,17 @@ export interface DigestDay {
   /** Window as instants: start in [from, to). */
   from: number;
   to: number;
+}
+
+/**
+ * Rule 1 time part: the programme STARTS on one of the weekdays, at a local wall-clock hour in
+ * [startHour, endHour) (endHour 24 = until midnight), in Europe/Zagreb. Programmes starting after midnight
+ * belong to the next day. One Intl call per programme: it runs for every ingested programme in the Worker.
+ */
+export function isInWindow(start: number, weekdays: readonly number[], window: DigestWindow): boolean {
+  const local = localParts(start);
+  if (!weekdays.includes(isoWeekdayOf(local.year, local.month, local.day))) return false;
+  return local.hour >= window.startHour && local.hour < window.endHour;
 }
 
 /** Today and the following days (daysAhead in total), filtered by weekday, with their evening windows. */

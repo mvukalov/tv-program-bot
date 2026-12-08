@@ -1,0 +1,61 @@
+# Daily EPG ingest: grab 7 days of HRT 1/2/3 from MaxTV (iptv-org/epg), POST rule-1 programmes to the Worker.
+# Be polite to the unofficial MaxTV API: one scheduled run per day, no parallel runs (see concurrency).
+# Logs contain counts and description shares only, never EPG content.
+name: EPG ingest
+
+on:
+  schedule:
+    - cron: '30 3 * * *' # 03:30 UTC = 04:30/05:30 Zagreb
+  workflow_dispatch:
+
+concurrency:
+  group: epg-ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # iptv-org/epg commit verified in Phase 0/0b. Update deliberately, not automatically.
+  EPG_GRABBER_SHA: e0acda652b2a24d21df2f1fc7ec6eb71f739be15
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      - name: Fetch the EPG grabber (pinned commit)
+        run: |
+          git init -q "$RUNNER_TEMP/epg"
+          git -C "$RUNNER_TEMP/epg" remote add origin https://github.com/iptv-org/epg.git
+          git -C "$RUNNER_TEMP/epg" fetch -q --depth 1 origin "$EPG_GRABBER_SHA"
+          git -C "$RUNNER_TEMP/epg" checkout -q FETCH_HEAD
+          npm ci --prefix "$RUNNER_TEMP/epg" --no-audit --no-fund
+
+      - name: Grab 7 days (one request at a time, 1 s delay)
+        working-directory: ${{ runner.temp }}/epg
+        run: >
+          npm run grab --
+          --channels="$GITHUB_WORKSPACE/epg/channels.xml"
+          --output="$RUNNER_TEMP/guide.xml"
+          --days=7
+          --delay=1000
+          --maxConnections=1
+
+      - name: Convert and POST to /ingest
+        env:
+          INGEST_URL: ${{ secrets.INGEST_URL }}
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+          WEEKDAYS: '1,2,3,4,5'
+          DESC_SHARE_MIN: ${{ vars.DESC_SHARE_MIN || '0.9' }}
+        run: npm run ingest -- "$RUNNER_TEMP/guide.xml"

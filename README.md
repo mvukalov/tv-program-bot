@@ -1,6 +1,73 @@
 # tv-program-bot
 
-Personal Telegram bot that scans the weekly TV program (HRT 1/2, RTL, RTL 2, Nova TV, Doma TV),
-suggests shows on Sunday evening, and sends a reminder 15 minutes before the shows I star.
+Personal Telegram bot: every Sunday evening it lists the documentaries on HRT 1/2/3 for the coming weekdays
+(Mon-Fri, start 16:00-23:59 Europe/Zagreb), and reminds me 2 hours and 5 minutes before the ones I star.
+Single user, free tier only. Spec: `context/features/tv-docs-bot-spec.md`.
 
-Status: idea / data source verification (phase 0).
+Status: Phase 1 (ingest and storage). Telegram (Phase 2) and reminders (Phase 3) are not built yet.
+
+## How it fits together
+
+```
+GitHub Actions (.github/workflows/ingest.yml, daily 03:30 UTC + manual)
+  -> iptv-org/epg grabber (pinned commit), HRT 1/2/3, 7 days
+  -> scripts/ingest.ts: XMLTV -> dedupe, rule 1, classify -> JSON (+ description share per channel)
+  -> POST /ingest (Bearer INGEST_SECRET), one request per Zagreb day (Worker CPU limit)
+
+Cloudflare Worker (src/worker)
+  POST /ingest  Zod validation, dedupe, rule 1, classification, idempotent upsert into D1
+D1: programmes, starred, meta (migrations/)
+```
+
+Pure logic lives in `src/core` and is shared by the Worker, the ingest script and the local Node prototype (`src/app`).
+
+## Configuration
+
+| What | Where |
+|---|---|
+| Channels, time window, `kinds`, `alwaysShow` / `alwaysDoc` | `bot.config.json` |
+| Weekdays kept by the Worker (Mon-Fri) | `wrangler.jsonc` → `vars.WEEKDAYS` |
+| Weekdays kept by the ingest script | `.github/workflows/ingest.yml` → `WEEKDAYS` |
+| Description-share warning threshold | GitHub Actions variable `DESC_SHARE_MIN` (optional, default `0.9`) |
+| Channels to grab | `epg/channels.xml` |
+
+`bot.config.json` `weekdays` is used only by the Node prototype (1-7 on purpose until Phase 2).
+
+`bot.config.json` is bundled into the Worker at build time: after changing it (e.g. `alwaysShow` / `alwaysDoc`),
+run `npm run deploy`. The ingest workflow reads the file from the repo on every run, so it picks up changes after merge.
+
+## Secrets (never in the repo)
+
+| Name | Where | Value |
+|---|---|---|
+| `INGEST_SECRET` | Worker secret (`wrangler secret put INGEST_SECRET`) and GitHub Actions secret | random, at least 32 chars (`openssl rand -hex 32`) |
+| `INGEST_URL` | GitHub Actions secret | `https://<worker>.<subdomain>.workers.dev/ingest` |
+
+Locally: copy `.dev.vars.example` to `.dev.vars` (gitignored) for `npm run worker:dev`.
+
+## One-time setup (Cloudflare and GitHub)
+
+1. `npx wrangler login`
+2. `npx wrangler d1 create tv-program-bot` and put the printed `database_id` into `wrangler.jsonc` (not a secret).
+3. `npm run db:migrate:remote`
+4. `npm run deploy` (prints the `workers.dev` URL)
+5. `openssl rand -hex 32`, then `npx wrangler secret put INGEST_SECRET` with that value.
+6. GitHub → Settings → Secrets and variables → Actions: add `INGEST_SECRET` (same value) and `INGEST_URL`.
+7. Run the "EPG ingest" workflow once by hand (Actions → EPG ingest → Run workflow), then check the log and
+   `npx wrangler tail` for the `ingest: received …, stored …` line. Do not start it again while it runs.
+
+## Commands
+
+```
+npm run typecheck          # Node code + Worker (separate tsconfig in src/worker)
+npm run lint
+npm test
+npm run build              # wrangler deploy --dry-run --outdir dist
+npm run worker:dev         # local Worker with local D1 (run db:migrate:local first)
+npm run db:migrate:local
+npm run db:migrate:remote
+npm run deploy
+npm run types:worker       # regenerate src/worker/worker-configuration.d.ts (gitignored; typecheck runs it)
+DRY_RUN=1 npm run ingest -- <guide.xml>   # parse and report locally, no POST
+npm run dev                # local Node prototype (long polling, see .env.example)
+```

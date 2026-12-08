@@ -25,3 +25,4 @@ Not Started
 <!-- Completed features and phases, oldest first. Append only. -->
 
 - **TV Documentaries Telegram Bot - Phase 0b** - HRT 3 verified (7 days, full descriptions); MaxTV API works from a GitHub-hosted runner; spec updated (documentary beats film, Portillo in ALWAYS_DOC, description-share warning in Phase 1) (PR #1)
+- **TV Documentaries Telegram Bot - Phase 1** - Worker `POST /ingest` (Bearer, Zod, rule 1, classification, idempotent D1 upsert), D1 schema, daily ingest workflow with description-share warning and one POST per Zagreb day (Workers Free CPU: 8 ms cold, 3-4 ms warm after minify, zod/mini, faster isInWindow), oxlint and CI (PR #2)

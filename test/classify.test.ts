@@ -49,10 +49,27 @@ describe('isDocumentary', () => {
     expect(classify(other, { alwaysDoc: [], alwaysShow: ['Plodovi'] })).toBe('documentary');
   });
 
-  it('classifies films (category Film or title ending ", film") before the documentary rule', () => {
-    expect(classify(prog({ start, minutes: 100, categories: ['Film', 'Dokumentarni'] }), none)).toBe('film');
+  it('classifies films (category Film or title ending ", film") when Dokumentarni is absent', () => {
+    expect(classify(prog({ start, minutes: 100, categories: ['Film'] }), none)).toBe('film');
     expect(classify(prog({ start, minutes: 100, title: 'Bosonoga kontesa, film', categories: ['Drama'] }), none)).toBe(
       'film',
+    );
+  });
+
+  it('lets the documentary win when a programme has both Film and Dokumentarni (documentary film)', () => {
+    expect(classify(prog({ start, minutes: 100, categories: ['Film', 'Dokumentarni'] }), none)).toBe('documentary');
+    const comizi = prog({ start, minutes: 90, title: "Comizi d'amore, film", categories: ['Dokumentarni', 'Film'] });
+    expect(classify(comizi, none)).toBe('documentary');
+  });
+
+  it('keeps a programme labelled only Film a film, even if the title or description mentions a documentary', () => {
+    const p = prog({ start, minutes: 90, title: 'Filmovi Jeana Eustachea: Broj nula, film', categories: ['Film'] });
+    expect(classify(p, none)).toBe('film');
+  });
+
+  it('a short documentary-labelled film with ", film" in the title still needs a keyword or 45 min', () => {
+    expect(classify(prog({ start, minutes: 30, title: 'Kratki, film', categories: ['Film', 'Dokumentarni'] }), none)).toBe(
+      'show',
     );
   });
 

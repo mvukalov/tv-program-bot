@@ -100,7 +100,7 @@ describe('buildDayMessage', () => {
 
 describe('star callback data', () => {
   it('parses only t:<id>', () => {
-    expect(parseStarCallback('t:276770344331@1765221900000')).toBe('276770344331@1765221900000');
+    expect(parseStarCallback('t:276770344331|2026-12-08T19:25:00.000Z')).toBe('276770344331|2026-12-08T19:25:00.000Z');
     expect(parseStarCallback('t:')).toBeNull();
     expect(parseStarCallback('x:3')).toBeNull();
   });

@@ -68,11 +68,16 @@ export function addDays(key: string, days: number): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
+/** ISO weekday of a calendar date: 1 = Monday ... 7 = Sunday (getUTCDay's Sunday 0 becomes 7). Plain arithmetic, no Intl. */
+export function isoWeekdayOf(year: number, month: number, day: number): number {
+  const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return dow === 0 ? 7 : dow;
+}
+
 /** ISO weekday of a day key: 1 = Monday ... 7 = Sunday. */
 export function isoWeekday(key: string): number {
   const { year, month, day } = parseDayKey(key);
-  const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-  return dow === 0 ? 7 : dow;
+  return isoWeekdayOf(year, month, day);
 }
 
 /**

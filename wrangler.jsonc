@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "tv-program-bot",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-07",
+  "minify": true,
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tv-program-bot",
+      // Not a secret. Set after `wrangler d1 create tv-program-bot` (see README).
+      "database_id": "4c7436a9-3cfd-4e11-a2ad-e47656db0ed3",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "vars": {
+    // ISO weekdays the Worker keeps (1 = Monday). Independent of bot.config.json `weekdays` (the Node prototype's).
+    "WEEKDAYS": "1,2,3,4,5",
+  },
+  // Secrets (never in this file): INGEST_SECRET. Locally in .dev.vars, see .dev.vars.example.
+}

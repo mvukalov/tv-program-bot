@@ -27,7 +27,7 @@ describe('parseXmltv', () => {
 
   it('maps channels, titles, categories and descriptions', () => {
     expect(first).toMatchObject({
-      id: `274913832105@${at('2026-12-07T19:12:00Z')}`,
+      id: '274913832105|2026-12-07T19:12:00.000Z',
       channelId: '274913832105',
       channel: 'HRT 1',
       title: 'Povijest & hrana',

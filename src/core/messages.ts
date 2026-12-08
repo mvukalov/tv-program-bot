@@ -23,7 +23,7 @@ export interface BuiltDayMessage {
 export const CALLBACK_DATA_MAX_BYTES = 64;
 const STAR_PREFIX = 't:';
 
-/** callback_data carries only the programme id: "t:<channelId>@<startMs>" (~28 bytes). */
+/** callback_data carries only the programme id: "t:<channelId>|<startUtcIso>" (~39 bytes). */
 export function starCallbackData(programmeId: string): string {
   const data = `${STAR_PREFIX}${programmeId}`;
   if (new TextEncoder().encode(data).length > CALLBACK_DATA_MAX_BYTES) {

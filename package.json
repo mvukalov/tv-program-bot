@@ -2,26 +2,37 @@
   "name": "tv-program-bot",
   "version": "0.0.1",
   "private": true,
-  "description": "Local prototype: Telegram bot for TV documentaries (HRT, RTL, Nova, Doma)",
+  "description": "Personal Telegram bot for TV documentaries on HRT 1/2/3 (Cloudflare Worker + D1)",
   "type": "module",
   "engines": {
     "node": ">=22.9"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --import tsx src/app/main.ts",
+    "worker:dev": "wrangler dev",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "npm run types:worker --silent && tsc --noEmit && tsc --noEmit -p src/worker",
+    "lint": "oxlint",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "deploy": "wrangler deploy",
+    "types:worker": "wrangler types src/worker/worker-configuration.d.ts > /dev/null",
+    "db:migrate:local": "wrangler d1 migrations apply tv-program-bot --local",
+    "db:migrate:remote": "wrangler d1 migrations apply tv-program-bot --remote",
+    "ingest": "tsx scripts/ingest.ts"
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.1",
     "grammy": "^1.48.0",
+    "hono": "^4.13.23",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "oxlint": "^1.97.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.1"
   }
 }
