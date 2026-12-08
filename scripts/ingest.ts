@@ -1,7 +1,7 @@
 /**
  * Runs in GitHub Actions after the EPG grabber: XMLTV -> rule 1 + classification -> JSON -> POST /ingest,
- * one POST per Europe/Zagreb day, sent one after another (keeps each Worker request under the free CPU limit).
- * Stops at the first failed day with exit code 1. Logs numbers only (counts, sizes), never EPG content or secrets.
+ * one POST per (channel, Europe/Zagreb day), sent one after another, day then channel (15 POSTs for 5 days and
+ * 3 channels; keeps each Worker request under the free CPU limit). Stops at the first failed POST with exit code 1. Logs numbers only (counts, sizes), never EPG content or secrets.
  *
  * Usage: tsx scripts/ingest.ts <guide.xml>
  * Env: INGEST_URL, INGEST_SECRET (required unless DRY_RUN=1), WEEKDAYS (default "1,2,3,4,5"),
@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { BotConfigSchema, parseWeekdays } from '../src/core/config';
 import {
   descriptionShares,
-  groupByLocalDay,
+  groupByChannelDay,
   selectForIngest,
   toIngestProgramme,
   type ClassifiedProgramme,
@@ -36,7 +36,11 @@ const EnvSchema = z
   });
 
 /** The part of the Worker's 200 response the script reads. */
-const StoredSchema = z.object({ stored: z.number() });
+const StoredSchema = z.object({
+  stored: z.number(),
+  pruned: z.number().default(0),
+  pruneSkipped: z.array(z.string()).default([]),
+});
 
 const POST_TIMEOUT_MS = 60_000;
 
@@ -91,13 +95,16 @@ async function main(): Promise<void> {
     throw new Error('No programmes pass rule 1; not posting. Check the grabber output.');
   }
 
-  const days = groupByLocalDay(selected);
+  // One POST per (channel, Zagreb day), sequentially, day then channel: small requests keep the Worker's
+  // cold start under the Workers Free CPU limit. The first failure stops the run (exit 1).
+  const batches = groupByChannelDay(selected);
   let stored = 0;
-  for (const [i, day] of days.entries()) {
-    const payload: IngestPayload = { programmes: day.items.map((s) => toIngestProgramme(s.programme)) };
+  let pruned = 0;
+  for (const [i, batch] of batches.entries()) {
+    const payload: IngestPayload = { programmes: batch.items.map((s) => toIngestProgramme(s.programme)) };
     const body = JSON.stringify(payload);
-    const label = `${day.dayKey} (${i + 1}/${days.length})`;
-    const summary = `${label}: ${day.items.length} programmes (${kindsText(countKinds(day.items))}), ${body.length} bytes`;
+    const label = `${batch.dayKey} ${batch.channel} (${i + 1}/${batches.length})`;
+    const summary = `${label}: ${batch.items.length} programmes (${kindsText(countKinds(batch.items))}), ${body.length} bytes`;
 
     if (env.DRY_RUN === '1') {
       console.log(`${summary} -> not posted (DRY_RUN=1)`);
@@ -114,13 +121,17 @@ async function main(): Promise<void> {
       });
     } catch (err) {
       throw new Error(
-        `POST /ingest failed for ${label}, ${day.items.length} programmes: ${err instanceof Error ? err.message : String(err)}`,
+        `POST /ingest failed for ${label}, ${batch.items.length} programmes: ${err instanceof Error ? err.message : String(err)}. ` +
+          `${i} of ${batches.length} batches were sent; stopping.`,
       );
     }
     // The Worker answers with counts or validation issue paths only, no EPG data.
     const text = await res.text();
     if (!res.ok) {
-      throw new Error(`POST /ingest failed for ${label}, ${day.items.length} programmes: HTTP ${res.status} ${text.slice(0, 500)}`);
+      throw new Error(
+        `POST /ingest failed for ${label}, ${batch.items.length} programmes: HTTP ${res.status} ${text.slice(0, 500)}. ` +
+          `${i} of ${batches.length} batches were sent; stopping.`,
+      );
     }
     let json: unknown = null;
     try {
@@ -128,16 +139,22 @@ async function main(): Promise<void> {
     } catch {
       // A 2xx without JSON is reported as "stored unknown" below; the data was accepted.
     }
-    const dayStored = StoredSchema.safeParse(json);
-    const n = dayStored.success ? dayStored.data.stored : 0;
-    stored += n;
-    console.log(`${summary} -> HTTP ${res.status}, stored ${dayStored.success ? n : 'unknown'}`);
+    const counts = StoredSchema.safeParse(json);
+    if (counts.success) {
+      stored += counts.data.stored;
+      pruned += counts.data.pruned;
+    }
+    const countsText = counts.success ? `stored ${counts.data.stored}, pruned ${counts.data.pruned}` : 'stored unknown';
+    console.log(`${summary} -> HTTP ${res.status}, ${countsText}`);
+    for (const pair of counts.success ? counts.data.pruneSkipped : []) {
+      console.log(`::warning::${pair}: prune skipped, payload has under half of the stored rows`);
+    }
   }
 
   if (env.DRY_RUN === '1') {
-    console.log(`DRY_RUN=1: ${days.length} days, ${selected.length} programmes, nothing posted.`);
+    console.log(`DRY_RUN=1: ${batches.length} batches, ${selected.length} programmes, nothing posted.`);
   } else {
-    console.log(`Sent ${days.length}/${days.length} days, stored ${stored} programmes`);
+    console.log(`Sent ${batches.length}/${batches.length} batches, stored ${stored}, pruned ${pruned} programmes`);
   }
 }
 

@@ -23,6 +23,8 @@ export const BotConfigSchema = z
     alwaysDoc: z._default(z.array(z.string()), []),
     alwaysShow: z._default(z.array(z.string()), []),
     checkIntervalSec: z._default(z.int().check(z.gte(5)), 30),
+    /** Local hour (Europe/Zagreb) on Sunday from which the Worker sends the weekly digest. */
+    digestHour: z._default(z.int().check(z.gte(0), z.lte(23)), 19),
   })
   .check(z.refine((c) => c.windowEndHour > c.windowStartHour, 'windowEndHour must be after windowStartHour'));
 

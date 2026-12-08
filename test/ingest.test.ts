@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { parseWeekdays } from '../src/core/config';
-import { isInWindow } from '../src/core/digest';
+import { classify } from '../src/core/classify';
+import { dedupe } from '../src/core/dedupe';
+import { isInWindow, windowFilter } from '../src/core/digest';
 import {
   descriptionShares,
   fromIngestProgramme,
+  groupByChannelDay,
   groupByLocalDay,
   IngestPayloadSchema,
   MAX_INGEST_PROGRAMMES,
+  passesRule1,
+  ProgrammeRowSchema,
+  rowToProgramme,
   selectForIngest,
   toIngestProgramme,
   toProgrammeRow,
@@ -15,6 +21,7 @@ import {
   type IngestRules,
 } from '../src/core/ingest';
 import { dayKeyOf, isoWeekday, isoWeekdayOf, localToUtc } from '../src/core/time';
+import type { Programme } from '../src/core/types';
 import { at, MIN, prog } from './helpers';
 
 const MON_FRI = [1, 2, 3, 4, 5];
@@ -136,6 +143,60 @@ describe('selectForIngest', () => {
   });
 });
 
+describe('selectForIngest with the per-hour cache equals the reference', () => {
+  /** The uncached definition: passesRule1 (one Intl call per programme). */
+  const reference = (programmes: readonly Programme[], r: IngestRules): ClassifiedProgramme[] =>
+    dedupe(programmes)
+      .filter((p) => passesRule1(p, r))
+      .map((programme) => ({ programme, kind: classify(programme, r.overrides) }));
+
+  const SUNDAY_ONLY: IngestRules = { ...rules, weekdays: [7] };
+
+  it('windowFilter matches isInWindow every 7 minutes through 2026 (both DST days), Mon-Fri and Sunday-only', () => {
+    for (const weekdays of [MON_FRI, [7]]) {
+      const cached = windowFilter(weekdays, WINDOW);
+      for (let t = at('2026-01-01T00:00:00Z'); t < at('2027-01-01T00:00:00Z'); t += 7 * MIN) {
+        expect(cached(t), new Date(t).toISOString()).toBe(isInWindow(t, weekdays, WINDOW));
+      }
+    }
+  });
+
+  /** Programmes at irregular minutes over 3 local days around a centre, on configured and other channels. */
+  function sample(centre: number, seed: number): Programme[] {
+    let a = seed;
+    const rand = (): number => {
+      a = (a * 1103515245 + 12345) % 2147483648;
+      return a / 2147483648;
+    };
+    const channels = [
+      { channel: 'HRT 1', channelId: '274913832105' },
+      { channel: 'HRT 2', channelId: '276770344331' },
+      { channel: 'HRT 3', channelId: '276771368111' },
+      { channel: 'HRT 4', channelId: '276770344339' },
+    ];
+    const out: Programme[] = [];
+    for (let t = centre - 36 * 60 * MIN; t < centre + 36 * 60 * MIN; t += Math.floor(1 + rand() * 30) * MIN) {
+      const ch = channels[Math.floor(rand() * channels.length)]!;
+      out.push(prog({ ...ch, start: new Date(t).toISOString(), minutes: 10 + Math.floor(rand() * 90) }));
+    }
+    return out;
+  }
+
+  it.each([
+    ['spring DST, Sun 29 Mar 2026', '2026-03-29T01:00:00Z'],
+    ['autumn DST, Sun 25 Oct 2026', '2026-10-25T01:00:00Z'],
+    ['winter week, Tue 8 Dec 2026', '2026-12-08T18:00:00Z'],
+    ['summer week, Wed 1 Jul 2026', '2026-07-01T18:00:00Z'],
+  ])('%s: 100 random samples, Mon-Fri and Sunday-only', (_label, centreIso) => {
+    for (let seed = 1; seed <= 100; seed++) {
+      const programmes = sample(at(centreIso), seed);
+      for (const r of [rules, SUNDAY_ONLY]) {
+        expect(selectForIngest(programmes, r)).toEqual(reference(programmes, r));
+      }
+    }
+  });
+});
+
 describe('groupByLocalDay', () => {
   const doc = (start: string, channel = 'HRT 2', channelId = '276770344331'): ClassifiedProgramme => ({
     programme: prog({ start, channel, channelId }),
@@ -239,6 +300,92 @@ describe('toProgrammeRow', () => {
       kind: 'documentary',
       updated_at: '2026-12-08T04:00:00.000Z',
     });
+  });
+});
+
+describe('groupByChannelDay', () => {
+  const CHANNELS = [
+    { channel: 'HRT 1', channelId: '274913832105' },
+    { channel: 'HRT 2', channelId: '276770344331' },
+    { channel: 'HRT 3', channelId: '276771368111' },
+  ];
+
+  /** Rule-1 programmes of a winter week (Mon 7 - Fri 11 Dec 2026), every 20 minutes, channels round robin. */
+  const week = (): ClassifiedProgramme[] => {
+    const out: ClassifiedProgramme[] = [];
+    let n = 0;
+    for (let t = at('2026-12-07T15:00:00Z'); t < at('2026-12-11T23:00:00Z'); t += 20 * MIN) {
+      const ch = CHANNELS[n++ % CHANNELS.length]!;
+      const p = prog({ ...ch, start: new Date(t).toISOString() });
+      if (passesRule1(p, rules)) out.push({ programme: p, kind: 'documentary' });
+    }
+    return out;
+  };
+
+  it('splits into (channel, day) batches that add up to the input: nothing lost, nothing duplicated', () => {
+    const input = week();
+    const batches = groupByChannelDay([...input].reverse());
+    const ids = batches.flatMap((b) => b.items.map((s) => s.programme.id));
+    expect(ids).toHaveLength(input.length);
+    expect(new Set(ids).size).toBe(input.length);
+    expect([...ids].sort()).toEqual(input.map((s) => s.programme.id).sort());
+    expect(batches).toHaveLength(15); // 5 days x 3 channels
+  });
+
+  it('puts each programme in the batch of its own channel and Zagreb day', () => {
+    for (const b of groupByChannelDay(week())) {
+      for (const s of b.items) {
+        expect(s.programme.channel).toBe(b.channel);
+        expect(dayKeyOf(s.programme.start)).toBe(b.dayKey);
+      }
+    }
+  });
+
+  it('orders batches by day, then channel, with programmes in start order', () => {
+    const batches = groupByChannelDay([...week()].reverse());
+    expect(batches.slice(0, 4).map((b) => `${b.dayKey} ${b.channel}`)).toEqual([
+      '2026-12-07 HRT 1',
+      '2026-12-07 HRT 2',
+      '2026-12-07 HRT 3',
+      '2026-12-08 HRT 1',
+    ]);
+    for (const b of batches) {
+      const starts = b.items.map((s) => s.programme.start);
+      expect(starts).toEqual([...starts].sort((a, c) => a - c));
+    }
+  });
+
+  it('assigns 23:30 local to the same day and 00:30 local to the next (Zagreb, not UTC)', () => {
+    const late = { programme: prog({ ...CHANNELS[0]!, start: '2026-12-08T22:30:00Z' }), kind: 'documentary' as const };
+    const early = { programme: prog({ ...CHANNELS[0]!, start: '2026-12-08T23:30:00Z' }), kind: 'documentary' as const };
+    expect(groupByChannelDay([late, early]).map((b) => [b.dayKey, b.items.length])).toEqual([
+      ['2026-12-08', 1],
+      ['2026-12-09', 1],
+    ]);
+  });
+
+  it('is empty for no programmes', () => {
+    expect(groupByChannelDay([])).toEqual([]);
+  });
+});
+
+describe('rowToProgramme', () => {
+  it('round-trips a stored row back to the programme (channelId from the id prefix)', () => {
+    const p = prog({ start: '2026-12-08T19:15:00Z', categories: ['Dokumentarni', 'Priroda'] });
+    const row = ProgrammeRowSchema.parse(toProgrammeRow({ programme: p, kind: 'documentary' }, at('2026-12-08T06:00:00Z')));
+    expect(rowToProgramme(row)).toEqual(p);
+  });
+
+  it('falls back to no categories when genres is not a JSON string array', () => {
+    const p = prog({ start: '2026-12-08T19:15:00Z' });
+    const row = toProgrammeRow({ programme: p, kind: 'documentary' }, 0);
+    expect(rowToProgramme({ ...row, genres: 'not json' }).categories).toEqual([]);
+    expect(rowToProgramme({ ...row, genres: '[1, 2]' }).categories).toEqual([]);
+  });
+
+  it('rejects a row with an unknown kind', () => {
+    const row = toProgrammeRow({ programme: prog({ start: '2026-12-08T19:15:00Z' }), kind: 'documentary' }, 0);
+    expect(ProgrammeRowSchema.safeParse({ ...row, kind: 'news' }).success).toBe(false);
   });
 });
 

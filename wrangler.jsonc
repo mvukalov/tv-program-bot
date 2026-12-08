@@ -18,5 +18,11 @@
     // ISO weekdays the Worker keeps (1 = Monday). Independent of bot.config.json `weekdays` (the Node prototype's).
     "WEEKDAYS": "1,2,3,4,5",
   },
-  // Secrets (never in this file): INGEST_SECRET. Locally in .dev.vars, see .dev.vars.example.
+  "triggers": {
+    // Sunday digest: hourly on Sundays (UTC). The handler acts only from bot.config.json digestHour, Zagreb time.
+    // SUN, not 0: Cloudflare numbers weekdays 1-7 with 1 = Sunday. Free plan: max 5 cron triggers per account.
+    "crons": ["0 * * * SUN"],
+  },
+  // Secrets (never in this file): INGEST_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_CHAT_ID.
+  // Locally in .dev.vars, see .dev.vars.example.
 }

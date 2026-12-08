@@ -125,7 +125,7 @@ describe('buildStarredList', () => {
     expect(text).toBe('⭐ Označene emisije:\n\n• uto 8. 12. 20:15 · HRT 2 · U tijeku (u tijeku)\n• sri 9. 12. 20:15 · HRT 2 · Sutra');
   });
   it('explains when nothing is starred', () => {
-    expect(buildStarredList([], now)).toMatch(/Nemaš označenih/);
+    expect(buildStarredList([], now)).toBe('Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ⭐.');
   });
 });
 

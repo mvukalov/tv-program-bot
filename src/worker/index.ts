@@ -2,11 +2,16 @@ import { Hono } from 'hono';
 import { bearerAuth } from 'hono/bearer-auth';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
-import { ingestRules, loadWorkerEnv, type Bindings, type WorkerEnv } from './env';
+import { runDigest } from './digest';
+import { digestConfig, ingestRules, loadTelegramEnv, loadWorkerEnv, type Bindings, type WorkerEnv } from './env';
 import { ingest } from './ingest';
+import { handleTelegramWebhook, logError } from './telegram';
+import { telegramClient } from './telegramApi';
 
 /** A real 7-day payload for 3 channels after rule 1 is well under 1 MB. */
 const MAX_INGEST_BYTES = 2 * 1024 * 1024;
+/** Telegram updates are a few KB (a message is at most 4096 chars). */
+const MAX_TELEGRAM_BYTES = 256 * 1024;
 
 type AppEnv = { Bindings: Bindings; Variables: { env: WorkerEnv } };
 
@@ -29,8 +34,26 @@ app.post(
     }
     const result = await ingest(c.env.DB, body, ingestRules(c.get('env')), Date.now());
     if (!result.ok) return c.json({ error: result.error, issues: result.issues }, result.status);
-    console.log(`ingest: received ${result.received}, stored ${result.stored}`, result.byKind);
+    console.log(`ingest: received ${result.received}, stored ${result.stored}, pruned ${result.pruned}`, result.byKind);
+    // Channel names and dates only, no EPG content.
+    if (result.pruneSkipped.length > 0) console.warn('ingest: prune skipped (share guard):', result.pruneSkipped);
     return c.json(result);
+  },
+);
+
+app.post(
+  '/telegram',
+  bodyLimit({ maxSize: MAX_TELEGRAM_BYTES, onError: (c) => c.body(null, 413) }),
+  async (c) => {
+    // A broken configuration is a 500 (logged by onError), so Telegram retries once it is fixed.
+    const env = loadTelegramEnv(c.env);
+    const status = await handleTelegramWebhook(c.req.header('X-Telegram-Bot-Api-Secret-Token'), () => c.req.json(), {
+      db: c.env.DB,
+      env,
+      config: digestConfig(env),
+      api: telegramClient(env.TELEGRAM_BOT_TOKEN),
+    });
+    return c.body(null, status);
   },
 );
 
@@ -43,4 +66,28 @@ app.onError((err, c) => {
   return c.json({ error: 'internal error' }, 500);
 });
 
-export default app;
+/** Sunday digest: the cron fires hourly on Sundays (UTC); runDigest acts only from digestHour Zagreb time. */
+async function scheduledDigest(bindings: Bindings, now: number): Promise<void> {
+  try {
+    const env = loadTelegramEnv(bindings);
+    const run = await runDigest(
+      telegramClient(env.TELEGRAM_BOT_TOKEN),
+      bindings.DB,
+      digestConfig(env),
+      env.TELEGRAM_CHAT_ID,
+      now,
+      'cron',
+    );
+    console.log(`digest: sent ${run.sent}, held back ${run.heldBack}, warned ${run.warned}`);
+  } catch (err) {
+    // Not rethrown: the runtime would log the whole error. The next hourly run retries the unsent days.
+    logError('digest: failed', err);
+  }
+}
+
+export default {
+  fetch: app.fetch,
+  scheduled(_controller, bindings, ctx) {
+    ctx.waitUntil(scheduledDigest(bindings, Date.now()));
+  },
+} satisfies ExportedHandler<Bindings>;
