@@ -14,3 +14,11 @@ Ideas that are not in the v1 scope. Nothing here is planned until it moves into 
 ## Mentioned elsewhere in the spec
 
 - Learn `ALWAYS_SHOW` / `ALWAYS_DOC` overrides via Telegram buttons (Classification rule).
+
+## To check
+
+- **Duplicate "Izvanzemaljci: Ponovno otvoreni dosjei"** (found in the full-descriptions review, Dec 2026): the D1 backup
+  of 2026-12-08 08:44 had it twice on HRT 3 on 2026-12-10, at 21:40 and 21:42 Zagreb (same title and description).
+  The backup predates the Phase 2 sync cleanup (31 stale rows), so it is probably a stale row. After the next daily
+  ingest, check D1 for programmes with the same channel and title starting within a few minutes; if it is still there,
+  look at dedupe (`src/core/dedupe.ts`) and the sync by (channel, Zagreb day).
