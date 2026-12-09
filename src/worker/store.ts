@@ -1,7 +1,9 @@
 import * as z from 'zod/mini';
 import { ProgrammeRowSchema, rowToProgramme, type ProgrammeRow } from '../core/ingest';
+import { noticePayload, parseNotice } from '../core/notices';
+import type { StarMove, StarVanish, StoredRow } from '../core/prune';
+import type { PendingNotice, ReminderKind, UpcomingStar } from '../core/reminders';
 import type { Programme } from '../core/types';
-import type { StoredRow } from '../core/prune';
 
 /** Statements per D1 batch. Each batch is one transaction and counts as one query against the per-invocation limit. */
 export const BATCH_SIZE = 100;
@@ -26,7 +28,7 @@ const UPSERT_SQL = `INSERT INTO programmes
 const DELETE_UNSTARRED_SQL = `DELETE FROM programmes
   WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM starred WHERE programme_id = ?1)`;
 
-const STORED_IN_RANGE_SQL = `SELECT p.id, p.channel, p.start_utc,
+const STORED_IN_RANGE_SQL = `SELECT p.id, p.channel, p.start_utc, p.title,
     CASE WHEN s.programme_id IS NULL THEN 0 ELSE 1 END AS starred
   FROM programmes p LEFT JOIN starred s ON s.programme_id = p.id
   WHERE p.start_utc >= ?1 AND p.start_utc < ?2`;
@@ -38,6 +40,7 @@ const StoredRowSchema = z.object({
   id: z.string(),
   channel: z.string(),
   start_utc: z.string(),
+  title: z.string(),
   starred: z.number(),
 });
 
@@ -65,7 +68,13 @@ export async function storedInRange(db: D1Database, from: number, to: number): P
     .all();
   return results.map((raw) => {
     const row = StoredRowSchema.parse(raw);
-    return { id: row.id, channel: row.channel, start: Date.parse(row.start_utc), starred: row.starred === 1 };
+    return {
+      id: row.id,
+      channel: row.channel,
+      start: Date.parse(row.start_utc),
+      title: row.title,
+      starred: row.starred === 1,
+    };
   });
 }
 
@@ -173,4 +182,148 @@ export async function metaKeysWithPrefix(db: D1Database, prefix: string): Promis
     .bind(prefix)
     .all<{ key: unknown }>();
   return new Set(results.flatMap((r) => (typeof r.key === 'string' ? [r.key] : [])));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Phase 3: star moves and vanishes (from /ingest), notices and reminders (every-minute cron).
+
+const INSERT_NOTICE_SQL = 'INSERT INTO notices (kind, payload, created_at) VALUES (?1, ?2, ?3)';
+
+/**
+ * Applies star moves and vanishes in one batch (one transaction): the new star keeps created_at and both
+ * reminded_*_at of the old one (INSERT OR IGNORE: a twin that is already starred keeps its own row), then the old
+ * star and the stale programme row go away and a notice is queued.
+ */
+export async function applyStarChanges(
+  db: D1Database,
+  moves: readonly StarMove[],
+  vanished: readonly StarVanish[],
+  now: number,
+): Promise<void> {
+  if (moves.length === 0 && vanished.length === 0) return;
+  const createdAt = new Date(now).toISOString();
+  const copyStar = db.prepare(`INSERT OR IGNORE INTO starred (programme_id, created_at, reminded_2h_at, reminded_5m_at)
+    SELECT ?1, created_at, reminded_2h_at, reminded_5m_at FROM starred WHERE programme_id = ?2`);
+  const deleteStar = db.prepare('DELETE FROM starred WHERE programme_id = ?1');
+  const deleteProgramme = db.prepare('DELETE FROM programmes WHERE id = ?1');
+  const insertNotice = db.prepare(INSERT_NOTICE_SQL);
+  const statements: D1PreparedStatement[] = [];
+  for (const m of moves) {
+    statements.push(
+      copyStar.bind(m.toId, m.fromId),
+      deleteStar.bind(m.fromId),
+      deleteProgramme.bind(m.fromId),
+      insertNotice.bind(m.notice.kind, noticePayload(m.notice), createdAt),
+    );
+  }
+  for (const v of vanished) {
+    statements.push(
+      deleteStar.bind(v.id),
+      deleteProgramme.bind(v.id),
+      insertNotice.bind(v.notice.kind, noticePayload(v.notice), createdAt),
+    );
+  }
+  // A handful of starred rows per run: far below one batch, so this is a single transaction.
+  await db.batch(statements);
+}
+
+/** At most this many notices per run; the rest wait for the next minute. */
+const NOTICES_PER_RUN = 20;
+
+const REMINDED_COLUMN: Readonly<Record<ReminderKind, string>> = { 120: 'reminded_2h_at', 5: 'reminded_5m_at' };
+
+/**
+ * SQLite drives this from idx_programmes_start_utc (the 2 h 15 min range) and looks starred up by primary key, so the
+ * rows read stay small however many old stars there are. Only rows with an unhandled reminder come back.
+ */
+const UPCOMING_STARRED_SQL = `SELECT p.id, p.channel, p.start_utc, p.title,
+    s.created_at, s.reminded_2h_at, s.reminded_5m_at
+  FROM starred s JOIN programmes p ON p.id = s.programme_id
+  WHERE p.start_utc > ?1 AND p.start_utc <= ?2
+    AND (s.reminded_2h_at IS NULL OR s.reminded_5m_at IS NULL)`;
+
+/** Uses the partial index idx_notices_pending. */
+const PENDING_NOTICES_SQL = `SELECT id, kind, payload, created_at FROM notices
+  WHERE sent_at IS NULL ORDER BY id LIMIT ${NOTICES_PER_RUN}`;
+
+const UpcomingRowSchema = z.object({
+  id: z.string(),
+  channel: z.string(),
+  start_utc: z.string(),
+  title: z.string(),
+  created_at: z.string(),
+  reminded_2h_at: z.nullable(z.string()),
+  reminded_5m_at: z.nullable(z.string()),
+});
+
+const NoticeRowSchema = z.object({
+  id: z.number(),
+  kind: z.string(),
+  payload: z.string(),
+  created_at: z.string(),
+});
+
+export interface PendingWork {
+  upcomingStarred: UpcomingStar[];
+  notices: PendingNotice[];
+}
+
+/** The every-minute read: both queries in one batch, i.e. one D1 round trip. */
+export async function pendingWork(db: D1Database, now: number, lookaheadMs: number): Promise<PendingWork> {
+  const [upcoming, notices] = await db.batch([
+    db.prepare(UPCOMING_STARRED_SQL).bind(new Date(now).toISOString(), new Date(now + lookaheadMs).toISOString()),
+    db.prepare(PENDING_NOTICES_SQL),
+  ]);
+  return {
+    upcomingStarred: (upcoming?.results ?? []).map((raw) => {
+      const row = UpcomingRowSchema.parse(raw);
+      const handled = new Set<ReminderKind>();
+      if (row.reminded_2h_at !== null) handled.add(120);
+      if (row.reminded_5m_at !== null) handled.add(5);
+      return {
+        id: row.id,
+        channel: row.channel,
+        title: row.title,
+        start: Date.parse(row.start_utc),
+        starredAt: Date.parse(row.created_at),
+        handled,
+      };
+    }),
+    notices: (notices?.results ?? []).map((raw) => {
+      const row = NoticeRowSchema.parse(raw);
+      return { id: row.id, createdAt: Date.parse(row.created_at), notice: parseNotice(row.kind, row.payload) };
+    }),
+  };
+}
+
+/**
+ * Reserves a reminder: writes the time only if the column is still NULL. True means this run owns it (send it,
+ * or it is now recorded as skipped); false means another run got there first. Column names come from a fixed map.
+ */
+export async function reserveReminder(db: D1Database, programmeId: string, kind: ReminderKind, at: string): Promise<boolean> {
+  const column = REMINDED_COLUMN[kind];
+  const r = await db
+    .prepare(`UPDATE starred SET ${column} = ?1 WHERE programme_id = ?2 AND ${column} IS NULL`)
+    .bind(at, programmeId)
+    .run();
+  return r.meta.changes === 1;
+}
+
+/** Undoes reserveReminder after a failed send, so the next minute retries inside the grace window. */
+export async function releaseReminder(db: D1Database, programmeId: string, kind: ReminderKind, at: string): Promise<void> {
+  const column = REMINDED_COLUMN[kind];
+  await db
+    .prepare(`UPDATE starred SET ${column} = NULL WHERE programme_id = ?1 AND ${column} = ?2`)
+    .bind(programmeId, at)
+    .run();
+}
+
+/** Same reservation for a notice (sent_at). */
+export async function reserveNotice(db: D1Database, id: number, at: string): Promise<boolean> {
+  const r = await db.prepare('UPDATE notices SET sent_at = ?1 WHERE id = ?2 AND sent_at IS NULL').bind(at, id).run();
+  return r.meta.changes === 1;
+}
+
+export async function releaseNotice(db: D1Database, id: number, at: string): Promise<void> {
+  await db.prepare('UPDATE notices SET sent_at = NULL WHERE id = ?1 AND sent_at = ?2').bind(id, at).run();
 }

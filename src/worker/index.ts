@@ -2,9 +2,11 @@ import { Hono } from 'hono';
 import { bearerAuth } from 'hono/bearer-auth';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
+import { cronTask } from './cron';
 import { runDigest } from './digest';
 import { digestConfig, ingestRules, loadTelegramEnv, loadWorkerEnv, type Bindings, type WorkerEnv } from './env';
 import { ingest } from './ingest';
+import { formatReminderRun, runReminders } from './reminders';
 import { handleTelegramWebhook, logError } from './telegram';
 import { telegramClient } from './telegramApi';
 
@@ -34,7 +36,11 @@ app.post(
     }
     const result = await ingest(c.env.DB, body, ingestRules(c.get('env')), Date.now());
     if (!result.ok) return c.json({ error: result.error, issues: result.issues }, result.status);
-    console.log(`ingest: received ${result.received}, stored ${result.stored}, pruned ${result.pruned}`, result.byKind);
+    console.log(
+      `ingest: received ${result.received}, stored ${result.stored}, pruned ${result.pruned}, ` +
+        `moved ${result.moved}, vanished ${result.vanished}`,
+      result.byKind,
+    );
     // Channel names and dates only, no EPG content.
     if (result.pruneSkipped.length > 0) console.warn('ingest: prune skipped (share guard):', result.pruneSkipped);
     return c.json(result);
@@ -85,9 +91,42 @@ async function scheduledDigest(bindings: Bindings, now: number): Promise<void> {
   }
 }
 
+/** Every minute: notices and reminders. An idle minute is one D1 round trip and no log line. */
+async function scheduledReminders(bindings: Bindings, now: number): Promise<void> {
+  try {
+    const run = await runReminders(
+      bindings.DB,
+      () => {
+        const env = loadTelegramEnv(bindings);
+        return { api: telegramClient(env.TELEGRAM_BOT_TOKEN), chatId: env.TELEGRAM_CHAT_ID };
+      },
+      now,
+    );
+    if (run) console.log(formatReminderRun(run));
+  } catch (err) {
+    // Not rethrown (see scheduledDigest). Unsent steps stay unreserved, so the next minute retries them.
+    logError('reminders: failed', err);
+  }
+}
+
 export default {
   fetch: app.fetch,
-  scheduled(_controller, bindings, ctx) {
-    ctx.waitUntil(scheduledDigest(bindings, Date.now()));
+  scheduled(controller, bindings, ctx) {
+    const task = cronTask(controller.cron);
+    switch (task) {
+      case 'digest':
+        ctx.waitUntil(scheduledDigest(bindings, Date.now()));
+        return;
+      case 'reminders':
+        ctx.waitUntil(scheduledReminders(bindings, Date.now()));
+        return;
+      case null:
+        console.warn(`scheduled: unknown cron "${controller.cron}"`);
+        return;
+      default: {
+        const unreachable: never = task;
+        return unreachable;
+      }
+    }
   },
 } satisfies ExportedHandler<Bindings>;

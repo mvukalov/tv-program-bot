@@ -1,4 +1,6 @@
-import { dayKeyOf, hourlyCache, localToUtc } from './time';
+import { normaliseTitle } from './classify';
+import type { MovedNotice, VanishedNotice } from './notices';
+import { dayKeyOf, hourlyCache, localToUtc, MINUTE_MS } from './time';
 import type { Programme } from './types';
 
 /**
@@ -19,6 +21,7 @@ export interface StoredRow {
   channel: string;
   /** Start instant, epoch ms. */
   start: number;
+  title: string;
   starred: boolean;
 }
 
@@ -95,4 +98,85 @@ export function planPrune(payload: readonly Programme[], stored: readonly Stored
     }
   }
   return { deleteIds: deleteIds.sort(), skipped: skipped.sort() };
+}
+
+/** A shifted twin starts at most this far from the starred original. */
+export const TWIN_MAX_SHIFT_MS = 10 * MINUTE_MS;
+
+export interface StarMove {
+  fromId: string;
+  toId: string;
+  notice: MovedNotice;
+}
+
+export interface StarVanish {
+  id: string;
+  notice: VanishedNotice;
+}
+
+export interface StarChanges {
+  moves: StarMove[];
+  vanished: StarVanish[];
+}
+
+/**
+ * What happens to starred rows that a payload no longer contains (planPrune never deletes them). Only upcoming
+ * starred rows (start > now) of pairs that are in the payload and passed the share guard (`skippedPairs` from
+ * planPrune) are considered:
+ * - a twin in the payload (same channel and Zagreb day, same normalised title, start within 10 minutes, nearest
+ *   first, each twin taken once) means MaxTV shifted it: the star moves to the twin;
+ * - no twin means it left the schedule: the star and the row go away.
+ * A pair absent from the payload is never touched, so it cannot produce a "vanished" notice.
+ */
+export function planStarChanges(
+  payload: readonly Programme[],
+  stored: readonly StoredRow[],
+  skippedPairs: readonly string[],
+  now: number,
+): StarChanges {
+  const dayKey = hourlyDayKey();
+  const payloadIds = new Set(payload.map((p) => p.id));
+  const skipped = new Set(skippedPairs);
+  const byPair = new Map<string, Programme[]>();
+  for (const p of payload) {
+    const key = pairKey(p.channel, dayKey(p.start));
+    const list = byPair.get(key);
+    if (list) list.push(p);
+    else byPair.set(key, [p]);
+  }
+
+  const moves: StarMove[] = [];
+  const vanished: StarVanish[] = [];
+  const claimed = new Set<string>();
+  const orphans = stored
+    .filter((row) => row.starred && row.start > now && !payloadIds.has(row.id))
+    .sort((a, b) => a.start - b.start || a.id.localeCompare(b.id));
+  for (const row of orphans) {
+    const key = pairKey(row.channel, dayKey(row.start));
+    const candidates = byPair.get(key);
+    if (candidates === undefined || skipped.has(key)) continue;
+
+    const ref = { title: row.title, channel: row.channel, start: row.start };
+    const twin = nearestTwin(row, candidates, claimed);
+    if (twin) {
+      claimed.add(twin.id);
+      moves.push({ fromId: row.id, toId: twin.id, notice: { kind: 'moved', ...ref, newStart: twin.start } });
+    } else {
+      vanished.push({ id: row.id, notice: { kind: 'vanished', ...ref } });
+    }
+  }
+  return { moves, vanished };
+}
+
+/** Same normalised title, start within TWIN_MAX_SHIFT_MS, not yet claimed; nearest wins, earlier on a tie. */
+function nearestTwin(row: StoredRow, candidates: readonly Programme[], claimed: ReadonlySet<string>): Programme | null {
+  const title = normaliseTitle(row.title);
+  let best: Programme | null = null;
+  for (const p of candidates) {
+    const distance = Math.abs(p.start - row.start);
+    if (distance > TWIN_MAX_SHIFT_MS || claimed.has(p.id) || normaliseTitle(p.title) !== title) continue;
+    const bestDistance = best ? Math.abs(best.start - row.start) : Number.POSITIVE_INFINITY;
+    if (best === null || distance < bestDistance || (distance === bestDistance && p.start < best.start)) best = p;
+  }
+  return best;
 }
