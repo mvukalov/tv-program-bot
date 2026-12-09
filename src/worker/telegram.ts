@@ -1,5 +1,16 @@
 import { nextDigestDays, selectForDay } from '../core/digest';
-import { buildDayMessage, buildStarredList, idsFromKeyboard, itemsForIds, parseStarCallback, TEXT } from '../core/messages';
+import {
+  buildDayMessage,
+  buildStarredList,
+  idsFromKeyboard,
+  itemsForIds,
+  modeFromKeyboard,
+  parseStarCallback,
+  parseViewCallback,
+  TEXT,
+  type BuiltDayMessage,
+  type DayView,
+} from '../core/messages';
 import { toggleStar } from '../core/stars';
 import {
   isMessageNotModified,
@@ -61,9 +72,11 @@ async function handleRoute(route: Route, deps: TelegramDeps): Promise<void> {
     case 'command':
       await handleCommand(route.command, route.chatId, deps);
       return;
-    case 'star':
-      await onStarTap(route, deps);
+    case 'star': {
+      const view = parseViewCallback(route.data);
+      await (view === null ? onStarTap(route, deps) : onViewTap(route, view, deps));
       return;
+    }
     default: {
       const unreachable: never = route;
       throw new Error(`unknown route ${JSON.stringify(unreachable)}`);
@@ -161,17 +174,59 @@ async function onStarTap(route: Extract<Route, { kind: 'star' }>, { db, config, 
     const items = itemsForIds(ids, programmes);
     const firstItem = items[0];
     if (firstItem === undefined || route.message === null) return;
-    const rebuilt = buildDayMessage(dayKeyOf(firstItem.start), items, starred, config.window);
-    try {
-      await api.editMessageText(route.message.chatId, route.message.messageId, rebuilt.text, toInlineKeyboard(rebuilt.keyboard));
-    } catch (err) {
-      if (!(err instanceof TelegramApiError && isMessageNotModified(err.errorCode, err.description))) throw err;
-      notModifiedCount++;
-      console.log(`telegram: edit skipped, message not modified (${notModifiedCount} in this isolate)`);
-    }
+    // The star keeps the message's current view (full stays full, short stays short).
+    const view = route.message.keyboard ? modeFromKeyboard(route.message.keyboard) : 'short';
+    const rebuilt = buildDayMessage(dayKeyOf(firstItem.start), items, starred, config.window, { view });
+    await editDayMessage(api, route.message, rebuilt);
   } finally {
     console.log(`telegram: star ${outcome}`);
     await api.answerCallbackQuery(route.callbackQueryId, toast);
+  }
+}
+
+/**
+ * View toggle ("x:full" / "x:short"): redraws the same programmes, in the keyboard's order and with their current
+ * stars, in the other view. Nothing is stored. The callback query is always answered, even on errors.
+ */
+async function onViewTap(
+  route: Extract<Route, { kind: 'star' }>,
+  view: DayView,
+  { db, config, api }: TelegramDeps,
+): Promise<void> {
+  let toast: string = TEXT.error;
+  let outcome = 'error';
+  try {
+    const ids = route.message?.keyboard ? idsFromKeyboard(route.message.keyboard) : [];
+    const [programmes, starred] = await Promise.all([programmesByIds(db, ids), starredAmong(db, ids)]);
+    const items = itemsForIds(ids, programmes);
+    const firstItem = items[0];
+    if (firstItem === undefined || route.message === null) {
+      outcome = 'missing';
+      toast = TEXT.programmeMissing;
+      return;
+    }
+    const rebuilt = buildDayMessage(dayKeyOf(firstItem.start), items, starred, config.window, { view });
+    await editDayMessage(api, route.message, rebuilt);
+    outcome = `${view} items=${items.length}`;
+    toast = view === 'full' ? TEXT.viewFull : TEXT.viewShort;
+  } finally {
+    console.log(`telegram: view ${outcome}`);
+    await api.answerCallbackQuery(route.callbackQueryId, toast);
+  }
+}
+
+/** Edits a day message in place. Only Telegram's exact "message is not modified" answer (double tap) is swallowed. */
+async function editDayMessage(
+  api: TelegramClient,
+  message: { chatId: number; messageId: number },
+  rebuilt: BuiltDayMessage,
+): Promise<void> {
+  try {
+    await api.editMessageText(message.chatId, message.messageId, rebuilt.text, toInlineKeyboard(rebuilt.keyboard));
+  } catch (err) {
+    if (!(err instanceof TelegramApiError && isMessageNotModified(err.errorCode, err.description))) throw err;
+    notModifiedCount++;
+    console.log(`telegram: edit skipped, message not modified (${notModifiedCount} in this isolate)`);
   }
 }
 
