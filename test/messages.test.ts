@@ -9,6 +9,7 @@ import {
   idsFromKeyboard,
   parseStarCallback,
   TELEGRAM_TEXT_LIMIT,
+  TEXT,
   truncate,
 } from '../src/core/messages';
 import { at, MIN, prog } from './helpers';
@@ -149,5 +150,27 @@ describe('reminder text and Croatian plurals', () => {
     const p = prog({ start: '2026-12-08T19:15:00Z', channel: 'HRT 1', title: 'Digitalna klopka', desc: 'Big tech.' });
     expect(formatReminder(p, 120)).toBe('⏰ Za 2 sata: 20:15 · HRT 1 · Digitalna klopka\nBig tech.');
     expect(formatReminder({ ...p, desc: '' }, 5)).toBe('⏰ Za 5 minuta: 20:15 · HRT 1 · Digitalna klopka');
+  });
+});
+
+describe('reminder and notice texts (Phase 3)', () => {
+  const ref = { title: 'Izvanzemaljci', channel: 'HRT 3', start: at('2026-12-10T20:40:00Z') };
+
+  it('builds the two reminders in Zagreb time', () => {
+    expect(TEXT.reminder(120, ref)).toBe('⏰ Za 2 sata: 21:40 · HRT 3 · Izvanzemaljci');
+    expect(TEXT.reminder(5, ref)).toBe('⏰ Za 5 minuta: 21:40 · HRT 3 · Izvanzemaljci');
+  });
+
+  it('builds the moved and vanished notices', () => {
+    expect(TEXT.moved(ref, ref.start + 2 * 60_000)).toBe(
+      '🔄 Termin pomaknut: Izvanzemaljci, 21:40 → 21:42 (HRT 3). Zvjezdica je prebačena.',
+    );
+    expect(TEXT.vanished(ref)).toBe('⚠️ Maknuto iz rasporeda: Izvanzemaljci (HRT 3, 21:40). Zvjezdica je uklonjena.');
+  });
+
+  it('uses summer time (UTC+2) in July', () => {
+    expect(TEXT.reminder(5, { ...ref, start: at('2026-07-01T19:40:00Z') })).toBe(
+      '⏰ Za 5 minuta: 21:40 · HRT 3 · Izvanzemaljci',
+    );
   });
 });
