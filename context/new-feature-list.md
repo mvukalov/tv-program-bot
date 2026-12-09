@@ -17,9 +17,8 @@ Ideas that are not in the v1 scope. Nothing here is planned until it moves into 
 
 ## Planned fixes
 
-- **Reminder marker** (Martin, Dec 2026; separate `fix/reminder-marker` after Phase 3 is merged): a starred programme
-  shows 🔔 instead of ✅, both as the line prefix in the message text and on its button; an unstarred programme has 🔕
-  on its button and no marker in the text line. `callback_data` does not change. Check every place that uses ✅
-  (`buildDayMessage`, `keyboardFor`, `/tjedan`, tests), and make sure no code parses ✅ out of the message text.
+- **Marker wording follow-up** (Martin, Dec 2026, after `fix/reminder-marker`): `TEXT.moved` and `TEXT.vanished` still
+  say "Zvjezdica je prebačena / uklonjena" although the marker is now 🔔; and `TEXT.start` says "Označi 🔔" while the
+  button to tap shows 🔕. Small wording fix, if wanted.
 - **Ingest retry** (Martin, Dec 2026): in `scripts/ingest.ts`, retry a pair's POST once on a 5xx or Cloudflare error
   1102 (Worker exceeded its resource limits) before giving up. Safe because the upsert is idempotent.
