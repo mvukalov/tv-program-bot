@@ -35,6 +35,7 @@ const row = (p: ReturnType<typeof prog>, starred = 0): Record<string, unknown> =
   id: p.id,
   channel: p.channel,
   start_utc: new Date(p.start).toISOString(),
+  title: p.title,
   starred,
 });
 

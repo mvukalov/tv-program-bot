@@ -4,7 +4,8 @@ Personal Telegram bot: every Sunday evening it lists the documentaries on HRT 1/
 (Mon-Fri, start 16:00-23:59 Europe/Zagreb), and reminds me 2 hours and 5 minutes before the ones I star.
 Single user, free tier only. Spec: `context/features/tv-docs-bot-spec.md`.
 
-Status: Phase 2 (sync by day, Telegram commands, Sunday digest, stars). Reminders (Phase 3) are not built yet.
+Status: Phase 3 (reminders 2 h and 5 min before starred programmes, notices when a starred programme moves or leaves
+the schedule) on top of Phase 2 (sync by day, Telegram commands, Sunday digest, stars).
 
 ## How it fits together
 
@@ -16,10 +17,14 @@ GitHub Actions (.github/workflows/ingest.yml, daily 03:30 UTC + manual)
 
 Cloudflare Worker (src/worker)
   POST /ingest    Zod validation, dedupe, rule 1, classification, idempotent upsert into D1,
-                  then sync by day: stale rows of each (channel, Zagreb day) in the payload are deleted, never starred ones
+                  then sync by day: stale rows of each (channel, Zagreb day) in the payload are deleted, never starred ones;
+                  a starred programme shifted by up to 10 min moves its star to the twin, one that left the schedule
+                  loses its star; both queue a notice
   POST /telegram  webhook (secret_token header, fetch-based Bot API client), owner chat only: /start, /danas, /tjedan, /digest, stars
-  scheduled       hourly on Sundays (UTC): the digest, from digestHour Zagreb time, one message per weekday
-D1: programmes, starred, meta (migrations/)
+  scheduled       "0 * * * SUN": the digest, from digestHour Zagreb time, one message per weekday
+                  "* * * * *": queued notices, then reminders 2 h and 5 min before starred programmes
+                  (an idle minute is one D1 round trip and no log line)
+D1: programmes, starred (with reminder state), meta, notices (migrations/)
 ```
 
 Pure logic lives in `src/core` and is shared by the Worker, the ingest script and the local Node prototype (`src/app`).
@@ -63,10 +68,18 @@ Locally: copy `.dev.vars.example` to `.dev.vars` (gitignored) for `npm run worke
 7. Run the "EPG ingest" workflow once by hand (Actions → EPG ingest → Run workflow), then check the log and
    `npx wrangler tail` for the `ingest: received …, stored …` line. Do not start it again while it runs.
 
+## Crons
+
+Two cron triggers in `wrangler.jsonc` (Workers Free allows 5 per account): the Sunday digest `0 * * * SUN` and the
+every-minute `* * * * *` for notices and reminders. The strings must match `src/worker/cron.ts`; `scheduled()` dispatches
+on them. Locally: `npx wrangler dev --test-scheduled`, then open `/__scheduled?cron=*+*+*+*+*` (with an empty local D1
+nothing is sent).
+
 ## CPU limit (Workers Free: 10 ms per request)
 
 Measured in Phase 2: Telegram commands 5-9 ms, a star tap on a cold isolate 14 ms (accepted, rare), cold ingest 10 ms
-per (channel, day) POST. Check Cloudflare dashboard → Workers → tv-program-bot → Metrics → Errors →
+per (channel, day) POST. Phase 3: idle minute 0-3 ms, a reminder run 4 ms; single spikes over 10 ms (cold star tap
+21 ms, cold ingest 36 ms) with every run ok, accepted with monitoring. Check Cloudflare dashboard → Workers → tv-program-bot → Metrics → Errors →
 "Exceeded CPU Time Limits" now and then. Keep grammY and full `zod` out of the Worker.
 
 ## Telegram setup (once, by hand)

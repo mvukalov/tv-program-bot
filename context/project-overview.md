@@ -31,14 +31,16 @@ GitHub Actions (daily cron + manual)
   -> POST /ingest (Bearer secret), one request per (channel, Zagreb day)
 
 Cloudflare Worker
-  POST /ingest     Zod validation, dedupe, classify, upsert into D1
+  POST /ingest     Zod validation, dedupe, classify, upsert into D1, sync by day; moves or removes stars of shifted
+                   or vanished starred programmes and queues a notice
   POST /telegram   webhook (fetch client), secret_token header check, owner chat id only
-  scheduled        Sunday digest (hourly on Sundays, acts at the configured Zagreb hour) + reminder check every minute
+  scheduled        "0 * * * SUN": Sunday digest (hourly on Sundays, acts at the configured Zagreb hour)
+                   "* * * * *": queued notices, then reminders 2 h and 5 min before starred programmes
 
-D1: programmes, starred, meta
+D1: programmes, starred (created_at, reminded_2h_at, reminded_5m_at), meta, notices
 ```
 
-Time: all times are stored as UTC ISO strings. Cron runs in UTC, so the handler computes Europe/Zagreb local time and acts on that; `meta.last_digest_week` keeps the digest idempotent. Data model, classification rule and Telegram UX: see the spec.
+Time: all times are stored as UTC ISO strings. Cron runs in UTC, so the handler computes Europe/Zagreb local time and acts on that; `meta` keys `digest:<monday>:<day>` keep the digest idempotent, `starred.reminded_*_at` and `notices.sent_at` the reminders and notices. Data model, classification rule and Telegram UX: see the spec.
 
 ## 4. Data source facts (from `PHASE0_FINDINGS.md`)
 
@@ -61,10 +63,16 @@ Out of scope for v1: see the spec's Constraints and `context/new-feature-list.md
 
 ## 6. Current state (Dec 2026)
 
-- Phases 0 and 0b done (PR #1). Phase 1 done (PR #2): ingest and storage.
+- Phases 0 and 0b done (PR #1). Phase 1 done (PR #2): ingest and storage. Phase 2 done (PR #3): sync by day, Telegram
+  commands, Sunday digest, stars; full descriptions toggle (PR #4). Phase 3 (reminders and change notices) in its PR.
+- Phase 3: the every-minute cron reads starred programmes starting within 2 h 15 min plus pending notices in one D1
+  batch and stops there when nothing is due. Reminders are reserved in `starred.reminded_2h_at` / `reminded_5m_at`
+  (`UPDATE ... WHERE ... IS NULL`) and released if the send fails: at most once, a crash between reserve and send loses
+  that reminder (accepted). `/ingest` only queues notices (`notices` table, migration `0002`); the cron sends them,
+  skipped after 24 h. Pure planning in `src/core/reminders.ts` and `planStarChanges` in `src/core/prune.ts`.
 - Git repository on GitHub (private), CI in `.github/workflows/ci.yml` (typecheck, lint, test, build), daily ingest in `.github/workflows/ingest.yml`.
 - Cloudflare Worker in `src/worker` (Hono, `POST /ingest`, D1 via `migrations/`); the ingest script in `scripts/ingest.ts` runs in Actions. Shared pure logic in `src/core`, tests in `test/`.
-- Worker CPU (Free: 10 ms per request): the Worker uses `zod/mini` and `minify`, does not use grammY (a minimal fetch client instead; grammY measured 22-34 ms cold), and the script sends one POST per (channel, Zagreb day), 15 a day (Phase 2; one POST per day measured 11-12 ms cold). Keep Worker-reachable code free of full `zod`. Measured Phase 2: Telegram 5-9 ms, cold star tap 14 ms (accepted, rare), cold ingest 10 ms; check Workers Metrics > Errors > Exceeded CPU Time Limits.
-- The local Node prototype in `src/app` (grammY long polling, JSON state file) still exists and is replaced by the Worker over Phases 2-3.
+- Worker CPU (Free: 10 ms per request): the Worker uses `zod/mini` and `minify`, does not use grammY (a minimal fetch client instead; grammY measured 22-34 ms cold), and the script sends one POST per (channel, Zagreb day), 15 a day (Phase 2; one POST per day measured 11-12 ms cold). Keep Worker-reachable code free of full `zod`. Measured Phase 2: Telegram 5-9 ms, cold star tap 14 ms (accepted, rare), cold ingest 10 ms. Phase 3: idle minute 0-3 ms, reminder run 4 ms; spikes over 10 ms (cold star tap 21 ms, cold ingest 36 ms) with every run ok, while a local main-vs-branch comparison showed +3% cold and +0.1 ms warm, so accepted with monitoring; check Workers Metrics > Errors > Exceeded CPU Time Limits around 2026-12-15, first remedy Ingest retry (`context/new-feature-list.md`).
+- The local Node prototype in `src/app` (grammY long polling, JSON state file) still exists; the Worker replaced it in Phases 2-3. Its `selectReminders` stays in `src/core/reminders.ts` next to the Worker's `planReminders`.
 - Intentional prototype setting: `bot.config.json` has `weekdays` 1-7 for the prototype and stays that way (decided in Phase 2); the Worker uses Mon-Fri from `wrangler.jsonc` `vars.WEEKDAYS`. Do not flag or change it.
 - All quality gate scripts exist: `lint` (oxlint), `typecheck`, `test`, `build` (`wrangler deploy --dry-run`).

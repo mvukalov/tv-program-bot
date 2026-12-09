@@ -249,8 +249,22 @@ export function formatReminder(p: Programme, offsetMin: number): string {
   return p.desc ? `${head}\n${truncate(p.desc, DESC_MAX_CHARS)}` : head;
 }
 
+/** What a reminder or change notice names: start (epoch ms), channel display name and title. */
+export interface ScheduleRef {
+  title: string;
+  channel: string;
+  start: number;
+}
+
 /** Bot texts (Croatian). */
 export const TEXT = {
+  /** One line: "⏰ Za 2 sata: 21:40 · HRT 3 · Title" (Zagreb time). */
+  reminder: (offsetMin: number, p: ScheduleRef): string =>
+    `⏰ Za ${formatOffset(offsetMin)}: ${formatTime(p.start)} · ${p.channel} · ${p.title}`,
+  moved: (p: ScheduleRef, newStart: number): string =>
+    `🔄 Termin pomaknut: ${p.title}, ${formatTime(p.start)} → ${formatTime(newStart)} (${p.channel}). Zvjezdica je prebačena.`,
+  vanished: (p: ScheduleRef): string =>
+    `⚠️ Maknuto iz rasporeda: ${p.title} (${p.channel}, ${formatTime(p.start)}). Zvjezdica je uklonjena.`,
   start:
     'Bok! Svake nedjelje u 19 h šaljem dokumentarce s HRT 1, 2 i 3 za radne dane (16–24 h). ' +
     'Označi ⭐ one koje želiš gledati.\n\n' +

@@ -21,7 +21,8 @@
   "triggers": {
     // Sunday digest: hourly on Sundays (UTC). The handler acts only from bot.config.json digestHour, Zagreb time.
     // SUN, not 0: Cloudflare numbers weekdays 1-7 with 1 = Sunday. Free plan: max 5 cron triggers per account.
-    "crons": ["0 * * * SUN"],
+    // Reminders and change notices: every minute; idle runs do one D1 round trip. Strings must match src/worker/cron.ts.
+    "crons": ["0 * * * SUN", "* * * * *"],
   },
   // Secrets (never in this file): INGEST_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_CHAT_ID.
   // Locally in .dev.vars, see .dev.vars.example.

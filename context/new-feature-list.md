@@ -15,10 +15,11 @@ Ideas that are not in the v1 scope. Nothing here is planned until it moves into 
 
 - Learn `ALWAYS_SHOW` / `ALWAYS_DOC` overrides via Telegram buttons (Classification rule).
 
-## To check
+## Planned fixes
 
-- **Duplicate "Izvanzemaljci: Ponovno otvoreni dosjei"** (found in the full-descriptions review, Dec 2026): the D1 backup
-  of 2026-12-08 08:44 had it twice on HRT 3 on 2026-12-10, at 21:40 and 21:42 Zagreb (same title and description).
-  The backup predates the Phase 2 sync cleanup (31 stale rows), so it is probably a stale row. After the next daily
-  ingest, check D1 for programmes with the same channel and title starting within a few minutes; if it is still there,
-  look at dedupe (`src/core/dedupe.ts`) and the sync by (channel, Zagreb day).
+- **Reminder marker** (Martin, Dec 2026; separate `fix/reminder-marker` after Phase 3 is merged): a starred programme
+  shows 🔔 instead of ✅, both as the line prefix in the message text and on its button; an unstarred programme has 🔕
+  on its button and no marker in the text line. `callback_data` does not change. Check every place that uses ✅
+  (`buildDayMessage`, `keyboardFor`, `/tjedan`, tests), and make sure no code parses ✅ out of the message text.
+- **Ingest retry** (Martin, Dec 2026): in `scripts/ingest.ts`, retry a pair's POST once on a 5xx or Cloudflare error
+  1102 (Worker exceeded its resource limits) before giving up. Safe because the upsert is idempotent.

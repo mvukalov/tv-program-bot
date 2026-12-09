@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   planPrune,
+  planStarChanges,
   PRUNE_GUARD_MIN_EXISTING,
   PRUNE_GUARD_MIN_SHARE,
   pruneRange,
@@ -15,7 +16,13 @@ import { at, MIN, prog } from './helpers';
 const HRT1 = { channel: 'HRT 1', channelId: '274913832105' };
 const HRT2 = { channel: 'HRT 2', channelId: '276770344331' };
 
-const stored = (p: Programme, starred = false): StoredRow => ({ id: p.id, channel: p.channel, start: p.start, starred });
+const stored = (p: Programme, starred = false): StoredRow => ({
+  id: p.id,
+  channel: p.channel,
+  start: p.start,
+  title: p.title,
+  starred,
+});
 
 /** Tue 8 Dec 2026 evening on HRT 2, every 30 minutes from 19:00 local (18:00 UTC). */
 const tuesdayHrt2 = (count: number, shiftMin = 0): Programme[] =>
@@ -234,5 +241,97 @@ describe('planPrune equals the reference implementation', () => {
         to: zagrebDayRange(days[days.length - 1]!).to,
       });
     }
+  });
+});
+
+describe('planStarChanges (twin matching)', () => {
+  // Tue 8 Dec 2026, 06:00 UTC: everything in the evening is still upcoming.
+  const now = at('2026-12-08T06:00:00Z');
+  const title = 'Izvanzemaljci: Ponovno otvoreni dosjei';
+  const starredOld = prog({ ...HRT2, title, start: '2026-12-08T20:40:00Z' });
+  const other = prog({ ...HRT2, title: 'Priroda', start: '2026-12-08T18:00:00Z' });
+
+  /** Runs planPrune first, exactly as /ingest does, and hands its skipped pairs on. */
+  const changes = (payload: Programme[], storedRows: StoredRow[], at = now) =>
+    planStarChanges(payload, storedRows, planPrune(payload, storedRows).skipped, at);
+
+  it('moves the star to a twin shifted within 10 minutes and records a moved notice', () => {
+    const twin = prog({ ...HRT2, title: 'izvanzemaljci:  ponovno otvoreni DOSJEI', start: '2026-12-08T20:50:00Z' });
+    expect(changes([other, twin], [stored(other), stored(starredOld, true)])).toEqual({
+      moves: [
+        {
+          fromId: starredOld.id,
+          toId: twin.id,
+          notice: { kind: 'moved', title, channel: 'HRT 2', start: starredOld.start, newStart: twin.start },
+        },
+      ],
+      vanished: [],
+    });
+  });
+
+  it('picks the nearest of two candidates', () => {
+    const far = prog({ ...HRT2, title, start: '2026-12-08T20:34:00Z' });
+    const near = prog({ ...HRT2, title, start: '2026-12-08T20:42:00Z' });
+    expect(changes([far, near], [stored(starredOld, true)]).moves.map((m) => m.toId)).toEqual([near.id]);
+  });
+
+  it('picks the earlier candidate on a tie', () => {
+    const before = prog({ ...HRT2, title, start: '2026-12-08T20:37:00Z' });
+    const after = prog({ ...HRT2, title, start: '2026-12-08T20:43:00Z' });
+    expect(changes([after, before], [stored(starredOld, true)]).moves.map((m) => m.toId)).toEqual([before.id]);
+  });
+
+  it('gives one twin to one star only', () => {
+    const secondOld = prog({ ...HRT2, title, start: '2026-12-08T20:44:00Z' });
+    const twin = prog({ ...HRT2, title, start: '2026-12-08T20:42:00Z' });
+    const result = changes([twin], [stored(starredOld, true), stored(secondOld, true)]);
+    expect(result.moves.map((m) => [m.fromId, m.toId])).toEqual([[starredOld.id, twin.id]]);
+    expect(result.vanished.map((v) => v.id)).toEqual([secondOld.id]);
+  });
+
+  it('does not match a shift of more than 10 minutes', () => {
+    const tooFar = prog({ ...HRT2, title, start: '2026-12-08T20:51:00Z' });
+    expect(changes([tooFar], [stored(starredOld, true)]).moves).toEqual([]);
+  });
+
+  it('does not match a different title', () => {
+    const differentTitle = prog({ ...HRT2, title: 'Izvanzemaljci: Novi slučajevi', start: '2026-12-08T20:42:00Z' });
+    const result = changes([differentTitle], [stored(starredOld, true)]);
+    expect(result.moves).toEqual([]);
+    expect(result.vanished.map((v) => v.id)).toEqual([starredOld.id]);
+  });
+
+  it('does not match the same title on another channel, and leaves that pair alone', () => {
+    const otherChannel = prog({ ...HRT1, title, start: '2026-12-08T20:42:00Z' });
+    expect(changes([otherChannel], [stored(starredOld, true)])).toEqual({ moves: [], vanished: [] });
+  });
+
+  it('records a vanished notice when there is no twin', () => {
+    expect(changes([other], [stored(other), stored(starredOld, true)])).toEqual({
+      moves: [],
+      vanished: [{ id: starredOld.id, notice: { kind: 'vanished', title, channel: 'HRT 2', start: starredOld.start } }],
+    });
+  });
+
+  it('announces nothing for a pair skipped by the share guard', () => {
+    const day = tuesdayHrt2(PRUNE_GUARD_MIN_EXISTING);
+    const storedRows = [...day.map((p) => stored(p)), stored(starredOld, true)];
+    expect(planPrune(day.slice(0, 2), storedRows).skipped).toEqual(['HRT 2 2026-12-08']);
+    expect(changes(day.slice(0, 2), storedRows)).toEqual({ moves: [], vanished: [] });
+  });
+
+  it('announces nothing for a pair without rows in the payload (another day of the same channel)', () => {
+    const wednesday = prog({ ...HRT2, title: 'Priroda', start: '2026-12-09T18:00:00Z' });
+    expect(changes([wednesday], [stored(wednesday), stored(starredOld, true)])).toEqual({ moves: [], vanished: [] });
+  });
+
+  it('ignores a starred programme that has already started', () => {
+    const twin = prog({ ...HRT2, title, start: '2026-12-08T20:42:00Z' });
+    expect(changes([twin], [stored(starredOld, true)], starredOld.start)).toEqual({ moves: [], vanished: [] });
+  });
+
+  it('ignores unstarred rows and starred rows still in the payload', () => {
+    const missing = prog({ ...HRT2, title: 'Nestalo', start: '2026-12-08T19:00:00Z' });
+    expect(changes([starredOld], [stored(starredOld, true), stored(missing)])).toEqual({ moves: [], vanished: [] });
   });
 });
