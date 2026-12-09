@@ -6,6 +6,10 @@ import { compareProgrammes, type Programme } from './types';
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const DESC_MAX_CHARS = 100;
 export const BUTTONS_PER_ROW = 5;
+/** Marker of a starred programme (it gets reminders): line prefix and star button. */
+export const STARRED_MARKER = '🔔';
+/** Marker of an unstarred programme: star button only, no prefix in the text line. */
+export const UNSTARRED_MARKER = '🔕';
 
 export interface KeyboardButton {
   text: string;
@@ -125,13 +129,13 @@ export function evenBudget(lengths: readonly number[], available: number): numbe
 const DESC_SEPARATOR = ' – ';
 
 /**
- * "1. 19:22 · HRT 2 · Title (Dokumentarni) – description…"; starred lines get a ✅ prefix.
+ * "1. 19:22 · HRT 2 · Title (Dokumentarni) – description…"; starred lines get a STARRED_MARKER prefix.
  * `descMax`: maximum description length (Infinity for the whole text), or null for no description.
  */
 export function programmeLine(n: number, p: Programme, starred: boolean, descMax: number | null): string {
   const genres = p.categories.length > 0 ? ` (${p.categories.join(', ')})` : '';
   const desc = descMax !== null && p.desc ? `${DESC_SEPARATOR}${truncate(p.desc, descMax)}` : '';
-  return `${starred ? '✅ ' : ''}${n}. ${formatTime(p.start)} · ${p.channel} · ${p.title}${genres}${desc}`;
+  return `${starred ? `${STARRED_MARKER} ` : ''}${n}. ${formatTime(p.start)} · ${p.channel} · ${p.title}${genres}${desc}`;
 }
 
 function keyboardFor(items: readonly Programme[], starred: ReadonlySet<string>): KeyboardButton[][] {
@@ -139,7 +143,7 @@ function keyboardFor(items: readonly Programme[], starred: ReadonlySet<string>):
   items.forEach((p, i) => {
     if (i % BUTTONS_PER_ROW === 0) rows.push([]);
     const n = i + 1;
-    rows[rows.length - 1]?.push({ text: `${starred.has(p.id) ? '✅' : '⭐'} ${n}`, data: starCallbackData(p.id) });
+    rows[rows.length - 1]?.push({ text: `${starred.has(p.id) ? STARRED_MARKER : UNSTARRED_MARKER} ${n}`, data: starCallbackData(p.id) });
   });
   return rows;
 }
@@ -205,9 +209,9 @@ function fullViewBudget(items: readonly Programme[], withoutDescLength: number, 
 /** /tjedan (Worker) and /moji (prototype): starred programmes that have not ended yet, with start times. */
 export function buildStarredList(programmes: readonly Programme[], now: number, limit = TELEGRAM_TEXT_LIMIT): string {
   const upcoming = programmes.filter((p) => p.stop > now).sort(compareProgrammes);
-  if (upcoming.length === 0) return 'Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ⭐.';
+  if (upcoming.length === 0) return `Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ${STARRED_MARKER}.`;
 
-  const header = '⭐ Označene emisije:';
+  const header = `${STARRED_MARKER} Označene emisije:`;
   const lines = upcoming.map(
     (p) =>
       `• ${formatShortDate(p.start)} ${formatTime(p.start)} · ${p.channel} · ${p.title}${p.start <= now ? ' (u tijeku)' : ''}`,
@@ -267,14 +271,14 @@ export const TEXT = {
     `⚠️ Maknuto iz rasporeda: ${p.title} (${p.channel}, ${formatTime(p.start)}). Zvjezdica je uklonjena.`,
   start:
     'Bok! Svake nedjelje u 19 h šaljem dokumentarce s HRT 1, 2 i 3 za radne dane (16–24 h). ' +
-    'Označi ⭐ one koje želiš gledati.\n\n' +
+    `Označi ${STARRED_MARKER} one koje želiš gledati.\n\n` +
     '/danas – današnji dokumentarci koji tek dolaze\n' +
     '/tjedan – tvoje označene emisije koje tek dolaze\n' +
     '/digest – pregled za sljedećih 5 radnih dana, odmah',
   unknown: 'Ne razumijem. Naredbe: /danas, /tjedan, /digest, /start.',
   weekend: 'Danas je vikend, bot prati samo radne dane.',
   staleData: 'Raspored nije svježe učitan, pa pregled može biti nepotpun. Provjeri dnevni ingest u GitHub Actions.',
-  starAdded: '⭐ Označeno',
+  starAdded: `${STARRED_MARKER} Označeno`,
   starRemoved: 'Uklonjeno',
   programmeMissing: 'Taj termin više ne postoji',
   programmeStarted: 'Već je počelo',

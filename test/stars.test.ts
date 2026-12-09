@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildDayMessage, idsFromKeyboard, itemsForIds, TELEGRAM_TEXT_LIMIT } from '../src/core/messages';
+import {
+  buildDayMessage,
+  idsFromKeyboard,
+  itemsForIds,
+  STARRED_MARKER,
+  TELEGRAM_TEXT_LIMIT,
+  UNSTARRED_MARKER,
+} from '../src/core/messages';
 import { toggleStar } from '../src/core/stars';
 import { at, prog } from './helpers';
 
@@ -45,7 +52,7 @@ describe('message rebuild after a toggle', () => {
   const toTelegram = (rows: { text: string; data: string }[][]) =>
     rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
 
-  it('keeps the numbering from the keyboard and shows ✅ on the starred item', () => {
+  it('keeps the numbering from the keyboard and shows 🔔 on the starred item', () => {
     const original = buildDayMessage('2026-12-08', items, new Set(), WINDOW);
     const ids = idsFromKeyboard(toTelegram(original.keyboard));
     expect(ids).toEqual(items.map((p) => p.id));
@@ -54,10 +61,19 @@ describe('message rebuild after a toggle', () => {
     const rebuilt = buildDayMessage('2026-12-08', itemsForIds(ids, [...items].reverse()), new Set([starredId]), WINDOW);
 
     expect(rebuilt.ids).toEqual(original.ids);
-    expect(rebuilt.text).toContain('✅ 4. ');
-    expect(rebuilt.text.match(/✅/g)).toHaveLength(1);
-    expect(rebuilt.keyboard.flat().map((b) => b.text)).toEqual(['📖 Cijeli opisi', '⭐ 1', '⭐ 2', '⭐ 3', '✅ 4', '⭐ 5', '⭐ 6']);
-    expect(rebuilt.text.replace('✅ ', '')).toBe(original.text);
+    const [on, off] = [STARRED_MARKER, UNSTARRED_MARKER];
+    expect(rebuilt.text).toContain(`${on} 4. `);
+    expect(rebuilt.text.split(on)).toHaveLength(2);
+    expect(rebuilt.keyboard.flat().map((b) => b.text)).toEqual([
+      '📖 Cijeli opisi',
+      `${off} 1`,
+      `${off} 2`,
+      `${off} 3`,
+      `${on} 4`,
+      `${off} 5`,
+      `${off} 6`,
+    ]);
+    expect(rebuilt.text.replace(`${on} `, '')).toBe(original.text);
   });
 
   it('stays under the Telegram limit with many starred items and long descriptions', () => {
@@ -68,7 +84,7 @@ describe('message rebuild after a toggle', () => {
     expect(rebuilt.text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
     const stars = rebuilt.keyboard.flat().filter((b) => b.data.startsWith('t:'));
     expect(stars.length).toBeGreaterThan(0);
-    expect(stars.every((b) => b.text.startsWith('✅'))).toBe(true);
+    expect(stars.every((b) => b.text.startsWith(STARRED_MARKER))).toBe(true);
   });
 });
 

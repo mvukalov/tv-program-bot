@@ -7,6 +7,7 @@ import {
   secretTokenMatches,
   TelegramUpdateSchema,
 } from '../src/core/telegram';
+import { OLD_UNSTARRED_MARKER } from './helpers';
 
 const OWNER = 123456789;
 
@@ -96,7 +97,7 @@ describe('TelegramUpdateSchema and routeUpdate', () => {
   });
 
   it('routes an owner star tap with the message keyboard', () => {
-    const keyboard = [[{ text: '⭐ 1', callback_data: 't:274913832105|2026-12-08T19:15:00.000Z' }]];
+    const keyboard = [[{ text: `${OLD_UNSTARRED_MARKER} 1`, callback_data: 't:274913832105|2026-12-08T19:15:00.000Z' }]];
     const update = parse({
       update_id: 7,
       callback_query: {

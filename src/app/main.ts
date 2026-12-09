@@ -8,6 +8,7 @@ import {
   formatReminder,
   idsFromKeyboard,
   parseStarCallback,
+  STARRED_MARKER,
   type KeyboardButton,
 } from '../core/messages';
 import { selectReminders, type StarEntry } from '../core/reminders';
@@ -104,7 +105,7 @@ bot.callbackQuery(/^t:/, async (ctx) => {
     return;
   } else {
     store.state.stars[id] = { starredAt: t, handled: {} };
-    note = `⭐ Označeno: ${programme.title}`;
+    note = `${STARRED_MARKER} Označeno: ${programme.title}`;
   }
   store.save();
   console.log(`${note} (${programme.channel}, ${describe(programme.start)})`);

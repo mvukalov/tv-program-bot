@@ -7,18 +7,20 @@ import {
   modeFromKeyboard,
   parseStarCallback,
   parseViewCallback,
+  STARRED_MARKER,
   TELEGRAM_TEXT_LIMIT,
   TEXT,
   toggleCallbackData,
+  UNSTARRED_MARKER,
   type KeyboardButton,
 } from '../src/core/messages';
-import { at, MIN, prog } from './helpers';
+import { at, MIN, OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER, prog, withOldMarkers } from './helpers';
 
 const window = { startHour: 16, endHour: 24 };
 const day = '2026-12-08';
 const toTelegram = (rows: KeyboardButton[][]) => rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
 const descOf = (text: string, n: number): string => {
-  const line = text.split('\n').find((l) => l.replace(/^✅ /, '').startsWith(`${n}. `)) ?? '';
+  const line = text.split('\n').find((l) => l.replace(`${STARRED_MARKER} `, '').startsWith(`${n}. `)) ?? '';
   return line.split(' – ')[1] ?? '';
 };
 const longDesc = 'Dugi opis emisije o prirodi i ljudima. '.repeat(10).trim();
@@ -50,7 +52,7 @@ describe('full and short view', () => {
     const short = buildDayMessage(day, items, starred, window, { view: 'short' });
     expect(full.ids).toEqual(short.ids);
     expect(full.keyboard.slice(1)).toEqual(short.keyboard.slice(1));
-    expect(full.text).toContain('\n✅ 2. ');
+    expect(full.text).toContain(`\n${STARRED_MARKER} 2. `);
   });
 });
 
@@ -136,8 +138,27 @@ describe('toggle row position', () => {
     const old = legacyKeyboard('full');
     const rebuilt = buildDayMessage(day, seven, new Set([seven[0]!.id]), window, { view: modeFromKeyboard(old) });
     expect(rebuilt.keyboard[0]).toEqual([{ text: '📄 Kraće', data: 'x:short' }]);
-    expect(rebuilt.keyboard[1]?.[0]).toEqual({ text: '✅ 1', data: `t:${seven[0]!.id}` });
+    expect(rebuilt.keyboard[1]?.[0]).toEqual({ text: `${STARRED_MARKER} 1`, data: `t:${seven[0]!.id}` });
     expect(idsFromKeyboard(toTelegram(rebuilt.keyboard))).toEqual(idsFromKeyboard(old));
+  });
+
+  it('old messages with ✅ / ⭐ buttons keep ids and view and are redrawn with 🔔 / 🔕', () => {
+    for (const view of ['short', 'full'] as const) {
+      const sent = buildDayMessage(day, seven, new Set([seven[1]!.id]), window, { view });
+      const old = withOldMarkers(toTelegram(sent.keyboard));
+      expect(old[1]?.slice(0, 2).map((b) => b.text)).toEqual([`${OLD_UNSTARRED_MARKER} 1`, `${OLD_STARRED_MARKER} 2`]);
+      expect(idsFromKeyboard(old)).toEqual(seven.map((p) => p.id));
+      expect(modeFromKeyboard(old)).toBe(view);
+
+      const rebuilt = buildDayMessage(day, seven, new Set([seven[1]!.id]), window, { view: modeFromKeyboard(old) });
+      const texts = rebuilt.keyboard.slice(1).flat().map((b) => b.text);
+      expect(texts.slice(0, 2)).toEqual([`${UNSTARRED_MARKER} 1`, `${STARRED_MARKER} 2`]);
+      expect(rebuilt.text).toContain(`\n${STARRED_MARKER} 2. `);
+      for (const marker of [OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER]) {
+        expect(rebuilt.text).not.toContain(marker);
+        expect(texts.some((t) => t.includes(marker))).toBe(false);
+      }
+    }
   });
 });
 
@@ -152,7 +173,7 @@ describe('star and view toggles keep each other', () => {
     expect(modeFromKeyboard(toTelegram(after.keyboard))).toBe('full');
     expect(after.keyboard[0]).toEqual([{ text: '📄 Kraće', data: 'x:short' }]);
     expect(descOf(after.text, 1)).toBe(longDesc);
-    expect(after.text).toContain('✅ 1. ');
+    expect(after.text).toContain(`${STARRED_MARKER} 1. `);
   });
 
   it('a star tap in the short view keeps the short view', () => {
@@ -167,8 +188,12 @@ describe('star and view toggles keep each other', () => {
     const full = buildDayMessage(day, items, starred, window, { view: 'full' });
     const back = buildDayMessage(day, items, starred, window, { view: 'short' });
     for (const msg of [full, back]) {
-      expect(msg.keyboard.flat().map((b) => b.text).slice(1, 4)).toEqual(['✅ 1', '⭐ 2', '✅ 3']);
-      expect(msg.text.match(/✅ \d\. /g)).toHaveLength(2);
+      expect(msg.keyboard.flat().map((b) => b.text).slice(1, 4)).toEqual([
+        `${STARRED_MARKER} 1`,
+        `${UNSTARRED_MARKER} 2`,
+        `${STARRED_MARKER} 3`,
+      ]);
+      expect(msg.text.split('\n').filter((l) => l.startsWith(`${STARRED_MARKER} `))).toHaveLength(2);
     }
   });
 });
@@ -226,7 +251,7 @@ describe('full view over the 4096 limit', () => {
     expect(cut.length).toBeGreaterThan(DESC_MAX_CHARS);
     expect(msg.keyboard).toEqual([
       [{ text: '📄 Kraće', data: 'x:short' }],
-      [{ text: '⭐ 1', data: `t:${one[0]!.id}` }],
+      [{ text: `${UNSTARRED_MARKER} 1`, data: `t:${one[0]!.id}` }],
     ]);
   });
 
