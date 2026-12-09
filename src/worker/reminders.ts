@@ -38,9 +38,11 @@ export async function runReminders(db: D1Database, target: TelegramTarget, now: 
     failed: 0,
   };
   let telegram: ReturnType<TelegramTarget> | null = null;
+  // Building the client (env parsing) is inside the try: if it throws, the step counts as a failed send and its
+  // reservation is released, so the next minute retries once the configuration is fixed.
   const send = async (text: string): Promise<boolean> => {
-    telegram ??= target();
     try {
+      telegram ??= target();
       await telegram.api.sendMessage(telegram.chatId, text);
       return true;
     } catch (err) {

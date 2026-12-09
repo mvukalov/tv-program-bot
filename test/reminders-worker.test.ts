@@ -1,7 +1,7 @@
 // The generated Worker types (D1Database) are global declarations, not a module, so they cannot be imported.
 // oxlint-disable-next-line typescript/triple-slash-reference
 /// <reference path="../src/worker/worker-configuration.d.ts" />
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { toIngestProgramme, toProgrammeRow, type IngestRules } from '../src/core/ingest';
 import { noticePayload, type Notice } from '../src/core/notices';
 import type { Programme } from '../src/core/types';
@@ -156,6 +156,26 @@ describe('runReminders: reserve, send, release', () => {
 
     expect(await runReminders(t.db, tg.target, show.start - 119 * MIN)).toMatchObject({ reminders120: 1, failed: 0 });
     expect(tg.sent).toHaveLength(1);
+  });
+
+  it('releases the reservation when the Telegram client cannot be built, and the next minute sends', async () => {
+    const t = createTestD1();
+    await seed(t, [show]);
+    star(t, show.id, show.start - 24 * 60 * MIN);
+    const broken: TelegramTarget = () => {
+      throw new Error('TELEGRAM_BOT_TOKEN must be set');
+    };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await runReminders(t.db, broken, show.start - 120 * MIN)).toMatchObject({ reminders120: 0, failed: 1 });
+    expect(starRow(t, show.id)).toMatchObject({ reminded_2h_at: null });
+    expect(errors).toHaveBeenCalledWith('reminders: send failed: Error: TELEGRAM_BOT_TOKEN must be set');
+    errors.mockRestore();
+
+    const tg = fakeTelegram();
+    expect(await runReminders(t.db, tg.target, show.start - 119 * MIN)).toMatchObject({ reminders120: 1, failed: 0 });
+    expect(tg.sent).toEqual([`⏰ Za 2 sata: 21:40 · HRT 3 · ${title}`]);
+    expect(starRow(t, show.id)).toMatchObject({ reminded_2h_at: iso(show.start - 119 * MIN) });
   });
 
   it('does not send what another run already reserved', async () => {
