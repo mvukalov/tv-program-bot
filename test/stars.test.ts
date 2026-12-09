@@ -56,7 +56,7 @@ describe('message rebuild after a toggle', () => {
     expect(rebuilt.ids).toEqual(original.ids);
     expect(rebuilt.text).toContain('✅ 4. ');
     expect(rebuilt.text.match(/✅/g)).toHaveLength(1);
-    expect(rebuilt.keyboard.flat().map((b) => b.text)).toEqual(['⭐ 1', '⭐ 2', '⭐ 3', '✅ 4', '⭐ 5', '⭐ 6']);
+    expect(rebuilt.keyboard.flat().map((b) => b.text)).toEqual(['📖 Cijeli opisi', '⭐ 1', '⭐ 2', '⭐ 3', '✅ 4', '⭐ 5', '⭐ 6']);
     expect(rebuilt.text.replace('✅ ', '')).toBe(original.text);
   });
 
@@ -66,7 +66,9 @@ describe('message rebuild after a toggle', () => {
     );
     const rebuilt = buildDayMessage('2026-12-08', many, new Set(many.map((p) => p.id)), WINDOW);
     expect(rebuilt.text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
-    expect(rebuilt.keyboard.flat().every((b) => b.text.startsWith('✅'))).toBe(true);
+    const stars = rebuilt.keyboard.flat().filter((b) => b.data.startsWith('t:'));
+    expect(stars.length).toBeGreaterThan(0);
+    expect(stars.every((b) => b.text.startsWith('✅'))).toBe(true);
   });
 });
 

@@ -14,6 +14,8 @@ import {
 import { at, MIN, prog } from './helpers';
 
 const window = { startHour: 16, endHour: 24 };
+const toTelegram = (rows: { text: string; data: string }[][]) =>
+  rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
 const day = '2026-12-08';
 const items = [
   prog({ start: '2026-12-08T18:25:00Z', title: 'Nacionalni parkovi iz zraka: Island', desc: 'Kratki opis.' }),
@@ -47,9 +49,9 @@ describe('buildDayMessage', () => {
     const seven = Array.from({ length: 7 }, (_, i) => prog({ start: `2026-12-08T${16 + i}:00:00Z`, title: `D${i}` }));
     const starred = new Set([seven[1]?.id ?? '']);
     const msg = buildDayMessage(day, seven, starred, window);
-    expect(msg.keyboard.map((r) => r.length)).toEqual([5, 2]);
-    expect(msg.keyboard[0]?.[0]).toEqual({ text: '⭐ 1', data: `t:${seven[0]?.id}` });
-    expect(msg.keyboard[0]?.[1]).toEqual({ text: '✅ 2', data: `t:${seven[1]?.id}` });
+    expect(msg.keyboard.map((r) => r.length)).toEqual([1, 5, 2]);
+    expect(msg.keyboard[1]?.[0]).toEqual({ text: '⭐ 1', data: `t:${seven[0]?.id}` });
+    expect(msg.keyboard[1]?.[1]).toEqual({ text: '✅ 2', data: `t:${seven[1]?.id}` });
     expect(msg.text).toContain('\n✅ 2. ');
   });
 
@@ -93,7 +95,7 @@ describe('buildDayMessage', () => {
       .map(Number);
     expect(numbers).toEqual(Array.from({ length: numbers.length }, (_, i) => i + 1));
     expect(msg.ids).toHaveLength(numbers.length);
-    expect(msg.keyboard.flat()).toHaveLength(numbers.length);
+    expect(idsFromKeyboard(toTelegram(msg.keyboard))).toHaveLength(numbers.length);
     expect(msg.text).toContain(`… i još ${120 - numbers.length} `);
   });
 });

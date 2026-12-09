@@ -78,7 +78,7 @@ bot.command('tjedan', async (ctx) => {
   const starred = starredIds();
   for (const day of days) {
     const items = selectForDay(programmes, day, t, digestOptions);
-    const msg = buildDayMessage(day.dayKey, items, starred, digestOptions.window);
+    const msg = buildDayMessage(day.dayKey, items, starred, digestOptions.window, { toggle: false });
     const keyboard = toKeyboard(msg.keyboard);
     await ctx.reply(msg.text, keyboard ? { reply_markup: keyboard } : {});
   }
@@ -109,7 +109,9 @@ bot.callbackQuery(/^t:/, async (ctx) => {
   store.save();
   console.log(`${note} (${programme.channel}, ${describe(programme.start)})`);
 
-  const msg = buildDayMessage(dayKeyOf(programme.start), programmesFor(listedIds), starredIds(), digestOptions.window);
+  const msg = buildDayMessage(dayKeyOf(programme.start), programmesFor(listedIds), starredIds(), digestOptions.window, {
+    toggle: false,
+  });
   const keyboard = toKeyboard(msg.keyboard);
   await ctx.editMessageText(msg.text, keyboard ? { reply_markup: keyboard } : {});
   await ctx.answerCallbackQuery({ text: note });

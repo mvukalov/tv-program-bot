@@ -1,11 +1,14 @@
 // The generated Worker types (D1Database) are global declarations, not a module, so they cannot be imported.
 // oxlint-disable-next-line typescript/triple-slash-reference
 /// <reference path="../src/worker/worker-configuration.d.ts" />
-import { describe, expect, it } from 'vitest';
-import { TEXT } from '../src/core/messages';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toProgrammeRow } from '../src/core/ingest';
+import { buildDayMessage, TEXT } from '../src/core/messages';
+import type { Programme } from '../src/core/types';
 import type { DigestConfig, TelegramEnv } from '../src/worker/env';
 import { handleTelegramWebhook } from '../src/worker/telegram';
-import { telegramClient, TelegramApiError, type TelegramClient } from '../src/worker/telegramApi';
+import { telegramClient, TelegramApiError, toInlineKeyboard, type TelegramClient } from '../src/worker/telegramApi';
+import { at, prog } from './helpers';
 
 const TOKEN = '123456:FAKE-token-for-tests-only-not-real-xxxx';
 
@@ -128,5 +131,161 @@ describe('handleTelegramWebhook (no D1 paths)', () => {
     };
     expect(await handleTelegramWebhook(SECRET, async () => update, { db: noDb, env, config, api })).toBe(200);
     expect(answered).toEqual([TEXT.error]);
+  });
+});
+
+describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
+  const OWNER = 5550001;
+  const SECRET = 's'.repeat(64);
+  const env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_WEBHOOK_SECRET: SECRET, TELEGRAM_CHAT_ID: OWNER, WEEKDAYS: [1, 2, 3, 4, 5] } as TelegramEnv;
+  const config = { window: { startHour: 16, endHour: 24 } } as DigestConfig;
+  const longDesc = 'Dugi opis emisije o prirodi i ljudima. '.repeat(10).trim();
+  const items = [
+    prog({ start: '2026-12-08T17:00:00Z', title: 'Prvi', desc: longDesc }),
+    prog({ start: '2026-12-08T18:00:00Z', title: 'Drugi', desc: longDesc }),
+  ];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(at('2026-12-08T12:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Just the statements the tap handlers run: programmes by id, starred among ids, star insert and delete. */
+  function fakeDb(programmes: readonly Programme[], starred: Set<string>): D1Database {
+    const rows = programmes.map((p) => toProgrammeRow({ programme: p, kind: 'documentary' }, at('2026-12-08T06:00:00Z')));
+    const prepare = (sql: string) => ({
+      bind: (...args: unknown[]) => ({
+        all: async () => {
+          if (sql.includes('FROM programmes')) return { results: rows.filter((r) => args.includes(r.id)) };
+          if (sql.includes('FROM starred')) return { results: [...starred].filter((id) => args.includes(id)).map((id) => ({ programme_id: id })) };
+          throw new Error(`unexpected query ${sql}`);
+        },
+        run: async () => {
+          const id = String(args[0]);
+          if (sql.startsWith('INSERT INTO starred')) starred.add(id);
+          else if (sql.startsWith('DELETE FROM starred')) starred.delete(id);
+          else throw new Error(`unexpected statement ${sql}`);
+          return {};
+        },
+      }),
+    });
+    return { prepare } as unknown as D1Database;
+  }
+
+  function recordingApi() {
+    const edits: { text: string; keyboard: { text: string; callback_data?: string }[][] }[] = [];
+    const answered: (string | undefined)[] = [];
+    const api: TelegramClient = {
+      sendMessage: async () => {},
+      editMessageText: async (_chat, _msg, text, markup) => {
+        edits.push({ text, keyboard: markup?.inline_keyboard ?? [] });
+      },
+      answerCallbackQuery: async (_id, text) => {
+        answered.push(text);
+      },
+    };
+    return { api, edits, answered };
+  }
+
+  const tap = (data: string, keyboard: unknown) => async () => ({
+    update_id: 9,
+    callback_query: {
+      id: 'cq',
+      from: { id: OWNER },
+      data,
+      message: { message_id: 7, chat: { id: OWNER }, reply_markup: { inline_keyboard: keyboard } },
+    },
+  });
+  const sentKeyboard = (view: 'short' | 'full', starred: ReadonlySet<string>) =>
+    toInlineKeyboard(buildDayMessage('2026-12-08', items, starred, config.window, { view }).keyboard).inline_keyboard;
+
+  it('a star tap in the full view keeps the full view', async () => {
+    const starred = new Set<string>();
+    const { api, edits, answered } = recordingApi();
+    const update = tap(`t:${items[0]!.id}`, sentKeyboard('full', starred));
+    expect(await handleTelegramWebhook(SECRET, update, { db: fakeDb(items, starred), env, config, api })).toBe(200);
+    expect(answered).toEqual([TEXT.starAdded]);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]?.text).toContain(`✅ 1. 18:00 · HRT 2 · Prvi (Dokumentarni) – ${longDesc}`);
+    expect(edits[0]?.keyboard[0]).toEqual([{ text: '📄 Kraće', callback_data: 'x:short' }]);
+  });
+
+  it('a star tap in the short view keeps the short view', async () => {
+    const starred = new Set<string>();
+    const { api, edits } = recordingApi();
+    await handleTelegramWebhook(SECRET, tap(`t:${items[1]!.id}`, sentKeyboard('short', starred)), {
+      db: fakeDb(items, starred),
+      env,
+      config,
+      api,
+    });
+    expect(edits[0]?.text).not.toContain(longDesc);
+    expect(edits[0]?.keyboard[0]).toEqual([{ text: '📖 Cijeli opisi', callback_data: 'x:full' }]);
+  });
+
+  it('the view toggle redraws in the other view, keeps the stars, stores nothing and answers with a toast', async () => {
+    const starred = new Set([items[1]!.id]);
+    const { api, edits, answered } = recordingApi();
+    const deps = { db: fakeDb(items, starred), env, config, api };
+    await handleTelegramWebhook(SECRET, tap('x:full', sentKeyboard('short', starred)), deps);
+    await handleTelegramWebhook(SECRET, tap('x:short', sentKeyboard('full', starred)), deps);
+    expect(answered).toEqual([TEXT.viewFull, TEXT.viewShort]);
+    expect(answered).toEqual(['Cijeli opisi', 'Kraće']);
+    expect(edits[0]?.text).toContain(longDesc);
+    expect(edits[0]?.keyboard.flat().map((b) => b.text)).toEqual(['📄 Kraće', '⭐ 1', '✅ 2']);
+    expect(edits[1]?.text).not.toContain(longDesc);
+    expect(edits[1]?.keyboard.flat().map((b) => b.text)).toEqual(['📖 Cijeli opisi', '⭐ 1', '✅ 2']);
+    expect([...starred]).toEqual([items[1]!.id]);
+  });
+
+  it('old messages with the toggle at the bottom: star and view taps work and redraw with the toggle on top', async () => {
+    const starred = new Set<string>();
+    const legacy = (view: 'short' | 'full') => {
+      const [toggleRow, ...starRows] = sentKeyboard(view, starred);
+      return [...starRows, toggleRow!];
+    };
+    const { api, edits, answered } = recordingApi();
+    const deps = { db: fakeDb(items, starred), env, config, api };
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, legacy('full')), deps);
+    await handleTelegramWebhook(SECRET, tap('x:full', legacy('short')), deps);
+    expect(answered).toEqual([TEXT.starAdded, TEXT.viewFull]);
+    for (const edit of edits) {
+      expect(edit.text).toContain(longDesc);
+      expect(edit.keyboard.flat().map((b) => b.text)).toEqual(['📄 Kraće', '✅ 1', '⭐ 2']);
+    }
+  });
+
+  it('the view toggle swallows only "message is not modified" and always answers', async () => {
+    const starred = new Set<string>();
+    const answered: (string | undefined)[] = [];
+    const editFailing = (description: string): TelegramClient => ({
+      sendMessage: async () => {},
+      editMessageText: async () => {
+        throw new TelegramApiError('editMessageText', 400, description);
+      },
+      answerCallbackQuery: async (_id, text) => {
+        answered.push(text);
+      },
+    });
+    const db = fakeDb(items, starred);
+    const kb = sentKeyboard('short', starred);
+    await handleTelegramWebhook(SECRET, tap('x:full', kb), { db, env, config, api: editFailing('Bad Request: message is not modified') });
+    await handleTelegramWebhook(SECRET, tap('x:full', kb), { db, env, config, api: editFailing('Bad Request: chat not found') });
+    expect(answered).toEqual([TEXT.viewFull, TEXT.error]);
+  });
+
+  it('the view toggle on a message without programmes in its keyboard only answers', async () => {
+    const { api, edits, answered } = recordingApi();
+    await handleTelegramWebhook(SECRET, tap('x:full', [[{ text: '📖 Cijeli opisi', callback_data: 'x:full' }]]), {
+      db: fakeDb(items, new Set()),
+      env,
+      config,
+      api,
+    });
+    expect(edits).toEqual([]);
+    expect(answered).toEqual([TEXT.programmeMissing]);
   });
 });

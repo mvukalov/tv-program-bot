@@ -12,6 +12,16 @@ export interface KeyboardButton {
   data: string;
 }
 
+/** How a day message shows descriptions: cut to DESC_MAX_CHARS, or whole (shortened evenly only to fit Telegram). */
+export type DayView = 'short' | 'full';
+
+export interface DayMessageOptions {
+  view?: DayView;
+  /** The "📖 Cijeli opisi" / "📄 Kraće" row above the star buttons. The Node prototype turns it off. */
+  toggle?: boolean;
+  limit?: number;
+}
+
 export interface BuiltDayMessage {
   text: string;
   keyboard: KeyboardButton[][];
@@ -22,6 +32,9 @@ export interface BuiltDayMessage {
 /** Telegram limit for callback_data, in bytes. */
 export const CALLBACK_DATA_MAX_BYTES = 64;
 const STAR_PREFIX = 't:';
+const VIEW_PREFIX = 'x:';
+/** Below this many characters a shortened description says nothing; descriptions are dropped instead. */
+const MIN_DESC_BUDGET = 20;
 
 /** callback_data carries only the programme id: "t:<channelId>|<startUtcIso>" (~39 bytes). */
 export function starCallbackData(programmeId: string): string {
@@ -36,14 +49,40 @@ export function parseStarCallback(data: string): string | null {
   return data.startsWith(STAR_PREFIX) && data.length > STAR_PREFIX.length ? data.slice(STAR_PREFIX.length) : null;
 }
 
+/** callback_data of the view toggle: "x:full" switches to the full view, "x:short" back. */
+export function toggleCallbackData(target: DayView): string {
+  return `${VIEW_PREFIX}${target}`;
+}
+
+export function parseViewCallback(data: string): DayView | null {
+  switch (data) {
+    case toggleCallbackData('full'):
+      return 'full';
+    case toggleCallbackData('short'):
+      return 'short';
+    default:
+      return null;
+  }
+}
+
+const callbackDataOf = (b: object): string =>
+  'callback_data' in b && typeof b.callback_data === 'string' ? b.callback_data : '';
+
+/**
+ * The view a message is in, read from its own toggle button: a button that switches back to short ("x:short")
+ * means the message shows full descriptions. No toggle button (old message, prototype) means short.
+ */
+export function modeFromKeyboard(rows: ReadonlyArray<ReadonlyArray<object>>): DayView {
+  return rows.flat().some((b) => callbackDataOf(b) === toggleCallbackData('short')) ? 'full' : 'short';
+}
+
 /**
  * Recovers the programme ids of a digest message from its own inline keyboard, in number order.
  * Keeps numbering stable when the message is edited, without storing anything per message.
  */
 export function idsFromKeyboard(rows: ReadonlyArray<ReadonlyArray<object>>): string[] {
   return rows.flat().flatMap((b) => {
-    const data = 'callback_data' in b && typeof b.callback_data === 'string' ? b.callback_data : '';
-    const id = parseStarCallback(data);
+    const id = parseStarCallback(callbackDataOf(b));
     return id ? [id] : [];
   });
 }
@@ -67,10 +106,31 @@ export function truncate(text: string, max: number): string {
   return `${base.replace(/[\s,.;:–-]+$/u, '')}…`;
 }
 
-/** "1. 19:22 · HRT 2 · Title (Dokumentarni) – description…"; starred lines get a ✅ prefix. */
-export function programmeLine(n: number, p: Programme, starred: boolean, withDesc: boolean): string {
+/**
+ * Largest per-item length B such that the descriptions, each cut to min(length, B), fit into `available` characters
+ * (water filling: short descriptions stay whole and leave their unused share to the long ones).
+ */
+export function evenBudget(lengths: readonly number[], available: number): number {
+  const sorted = [...lengths].sort((a, b) => a - b);
+  let remaining = available;
+  for (let i = 0; i < sorted.length; i++) {
+    const share = Math.floor(remaining / (sorted.length - i));
+    const len = sorted[i] ?? 0;
+    if (len > share) return share;
+    remaining -= len;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+const DESC_SEPARATOR = ' – ';
+
+/**
+ * "1. 19:22 · HRT 2 · Title (Dokumentarni) – description…"; starred lines get a ✅ prefix.
+ * `descMax`: maximum description length (Infinity for the whole text), or null for no description.
+ */
+export function programmeLine(n: number, p: Programme, starred: boolean, descMax: number | null): string {
   const genres = p.categories.length > 0 ? ` (${p.categories.join(', ')})` : '';
-  const desc = withDesc && p.desc ? ` – ${truncate(p.desc, DESC_MAX_CHARS)}` : '';
+  const desc = descMax !== null && p.desc ? `${DESC_SEPARATOR}${truncate(p.desc, descMax)}` : '';
   return `${starred ? '✅ ' : ''}${n}. ${formatTime(p.start)} · ${p.channel} · ${p.title}${genres}${desc}`;
 }
 
@@ -84,16 +144,24 @@ function keyboardFor(items: readonly Programme[], starred: ReadonlySet<string>):
   return rows;
 }
 
+/** The toggle row (first row of the keyboard): switches to the other view. */
+function toggleRow(view: DayView): KeyboardButton[] {
+  return view === 'short'
+    ? [{ text: TEXT.viewFullButton, data: toggleCallbackData('full') }]
+    : [{ text: TEXT.viewShortButton, data: toggleCallbackData('short') }];
+}
+
 /**
- * One digest message for one day. If the text would exceed the limit, descriptions are
- * dropped first; if still too long, items are cut from the end and a footer says how many.
+ * One digest message for one day. Short view: descriptions cut to DESC_MAX_CHARS. Full view: whole descriptions; if
+ * the text would exceed the limit, all descriptions are first cut evenly to one computed budget. Last resort for
+ * both views: descriptions are dropped, then items are cut from the end and a footer says how many.
  */
 export function buildDayMessage(
   dayKey: string,
   items: readonly Programme[],
   starred: ReadonlySet<string>,
   window: DigestWindow,
-  limit = TELEGRAM_TEXT_LIMIT,
+  { view = 'short', toggle = true, limit = TELEGRAM_TEXT_LIMIT }: DayMessageOptions = {},
 ): BuiltDayMessage {
   const range = `${window.startHour}–${window.endHour} h`;
   if (items.length === 0) {
@@ -101,24 +169,37 @@ export function buildDayMessage(
   }
 
   const header = `📺 ${formatDayHeader(dayKey)} · dokumentarci ${range}`;
-  const render = (count: number, withDesc: boolean): string => {
-    const lines = items.slice(0, count).map((p, i) => programmeLine(i + 1, p, starred.has(p.id), withDesc));
+  const render = (count: number, descMax: number | null): string => {
+    const lines = items.slice(0, count).map((p, i) => programmeLine(i + 1, p, starred.has(p.id), descMax));
     const rest = items.length - count;
     const footer = rest > 0 ? `\n\n… i još ${rest} (poruka bi bila preduga za Telegram)` : '';
     return `${header}\n\n${lines.join('\n\n')}${footer}`;
   };
 
   let count = items.length;
-  let text = render(count, true);
-  if (text.length > limit) text = render(count, false);
+  let text = render(count, view === 'full' ? Number.POSITIVE_INFINITY : DESC_MAX_CHARS);
+  if (text.length > limit && view === 'full') {
+    const budget = fullViewBudget(items, render(count, null).length, limit);
+    if (budget >= MIN_DESC_BUDGET) text = render(count, budget);
+  }
+  if (text.length > limit) text = render(count, null);
   while (text.length > limit && count > 1) {
     count--;
-    text = render(count, false);
+    text = render(count, null);
   }
   if (text.length > limit) text = `${text.slice(0, limit - 1)}…`;
 
   const shown = items.slice(0, count);
-  return { text, keyboard: keyboardFor(shown, starred), ids: shown.map((p) => p.id) };
+  const keyboard = keyboardFor(shown, starred);
+  // Toggle on top, above the star rows. Readers go by callback_data, never by row position.
+  if (toggle) keyboard.unshift(toggleRow(view));
+  return { text, keyboard, ids: shown.map((p) => p.id) };
+}
+
+/** Per-item description budget for the full view, given the length of the same text without descriptions. */
+function fullViewBudget(items: readonly Programme[], withoutDescLength: number, limit: number): number {
+  const lengths = items.flatMap((p) => (p.desc ? [p.desc.replace(/\s+/g, ' ').trim().length] : []));
+  return evenBudget(lengths, limit - withoutDescLength - lengths.length * DESC_SEPARATOR.length);
 }
 
 /** /tjedan (Worker) and /moji (prototype): starred programmes that have not ended yet, with start times. */
@@ -184,4 +265,8 @@ export const TEXT = {
   programmeMissing: 'Taj termin više ne postoji',
   programmeStarted: 'Već je počelo',
   error: 'Nešto nije uspjelo, pokušaj ponovno.',
+  viewFullButton: '📖 Cijeli opisi',
+  viewShortButton: '📄 Kraće',
+  viewFull: 'Cijeli opisi',
+  viewShort: 'Kraće',
 } as const;
