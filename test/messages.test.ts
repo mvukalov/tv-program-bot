@@ -7,12 +7,15 @@ import {
   formatOffset,
   formatReminder,
   idsFromKeyboard,
+  modeFromKeyboard,
   parseStarCallback,
+  STARRED_MARKER,
   TELEGRAM_TEXT_LIMIT,
   TEXT,
   truncate,
+  UNSTARRED_MARKER,
 } from '../src/core/messages';
-import { at, MIN, prog } from './helpers';
+import { at, MIN, OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER, prog, withOldMarkers } from './helpers';
 
 const window = { startHour: 16, endHour: 24 };
 const toTelegram = (rows: { text: string; data: string }[][]) =>
@@ -46,14 +49,39 @@ describe('buildDayMessage', () => {
     expect(desc.endsWith('…')).toBe(true);
   });
 
-  it('builds ⭐ buttons carrying the programme id, five per row, and ✅ for starred items', () => {
+  it('builds 🔕 buttons carrying the programme id, five per row, and 🔔 for starred items', () => {
     const seven = Array.from({ length: 7 }, (_, i) => prog({ start: `2026-12-08T${16 + i}:00:00Z`, title: `D${i}` }));
     const starred = new Set([seven[1]?.id ?? '']);
     const msg = buildDayMessage(day, seven, starred, window);
     expect(msg.keyboard.map((r) => r.length)).toEqual([1, 5, 2]);
-    expect(msg.keyboard[1]?.[0]).toEqual({ text: '⭐ 1', data: `t:${seven[0]?.id}` });
-    expect(msg.keyboard[1]?.[1]).toEqual({ text: '✅ 2', data: `t:${seven[1]?.id}` });
-    expect(msg.text).toContain('\n✅ 2. ');
+    expect(msg.keyboard[1]?.[0]).toEqual({ text: `${UNSTARRED_MARKER} 1`, data: `t:${seven[0]?.id}` });
+    expect(msg.keyboard[1]?.[1]).toEqual({ text: `${STARRED_MARKER} 2`, data: `t:${seven[1]?.id}` });
+    expect(msg.text).toContain(`\n${STARRED_MARKER} 2. `);
+  });
+
+  it('prefixes only starred lines with 🔔; unstarred lines have no marker', () => {
+    const two = [prog({ start: '2026-12-08T17:00:00Z', title: 'A' }), prog({ start: '2026-12-08T18:00:00Z', title: 'B' })];
+    const lines = buildDayMessage(day, two, new Set([two[0]!.id]), window).text.split('\n');
+    expect(lines.filter((l) => l.startsWith(`${STARRED_MARKER} 1. `))).toHaveLength(1);
+    expect(lines.filter((l) => l.startsWith('2. '))).toHaveLength(1);
+    expect(lines.some((l) => l.startsWith(UNSTARRED_MARKER))).toBe(false);
+    expect(STARRED_MARKER).toBe('🔔');
+    expect(UNSTARRED_MARKER).toBe('🔕');
+  });
+
+  it('reads ids and view from an old keyboard (✅ / ⭐ buttons) exactly like from a new one', () => {
+    const three = ['17', '18', '19'].map((h) => prog({ start: `2026-12-08T${h}:00:00Z` }));
+    for (const view of ['short', 'full'] as const) {
+      const sent = toTelegram(buildDayMessage(day, three, new Set([three[1]!.id]), window, { view }).keyboard);
+      const old = withOldMarkers(sent);
+      expect(old.flat().map((b) => b.text).slice(1)).toEqual([
+        `${OLD_UNSTARRED_MARKER} 1`,
+        `${OLD_STARRED_MARKER} 2`,
+        `${OLD_UNSTARRED_MARKER} 3`,
+      ]);
+      expect(idsFromKeyboard(old)).toEqual(idsFromKeyboard(sent));
+      expect(modeFromKeyboard(old)).toBe(view);
+    }
   });
 
   it('keeps callback data within Telegram’s 64-byte limit', () => {
@@ -125,10 +153,23 @@ describe('buildStarredList', () => {
     const upcoming = prog({ start: '2026-12-09T19:15:00Z', title: 'Sutra' });
     const done = prog({ start: '2026-12-07T19:15:00Z', title: 'Jučer' });
     const text = buildStarredList([upcoming, done, running], now);
-    expect(text).toBe('⭐ Označene emisije:\n\n• uto 8. 12. 20:15 · HRT 2 · U tijeku (u tijeku)\n• sri 9. 12. 20:15 · HRT 2 · Sutra');
+    expect(text).toBe(
+      `${STARRED_MARKER} Označene emisije:\n\n• uto 8. 12. 20:15 · HRT 2 · U tijeku (u tijeku)\n• sri 9. 12. 20:15 · HRT 2 · Sutra`,
+    );
+    expect(text).not.toContain(OLD_UNSTARRED_MARKER);
   });
   it('explains when nothing is starred', () => {
-    expect(buildStarredList([], now)).toBe('Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ⭐.');
+    expect(buildStarredList([], now)).toBe(
+      `Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ${STARRED_MARKER}.`,
+    );
+  });
+  it('/start and the star toast use the new marker', () => {
+    expect(TEXT.start).toContain(`Označi ${STARRED_MARKER} one koje želiš gledati.`);
+    expect(TEXT.starAdded).toBe(`${STARRED_MARKER} Označeno`);
+    for (const text of [TEXT.start, TEXT.starAdded]) {
+      expect(text).not.toContain(OLD_UNSTARRED_MARKER);
+      expect(text).not.toContain(OLD_STARRED_MARKER);
+    }
   });
 });
 
