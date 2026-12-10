@@ -1,4 +1,5 @@
 import * as z from 'zod/mini';
+import { QUICK_BUTTON_STARRED, QUICK_BUTTON_TODAY, QUICK_BUTTON_WEEK } from './messages';
 
 /**
  * Telegram webhook logic without a library: which updates the bot accepts, how they are routed, and which API
@@ -80,15 +81,29 @@ export function parseCommand(text: string): Command | null {
   return COMMANDS.find((c) => c === name) ?? null;
 }
 
+/** Quick button label -> the command it runs. The labels and commands differ on purpose (spec: names stay as is). */
+const QUICK_BUTTON_COMMANDS: ReadonlyArray<readonly [string, Command]> = [
+  [QUICK_BUTTON_WEEK, 'digest'],
+  [QUICK_BUTTON_TODAY, 'danas'],
+  [QUICK_BUTTON_STARRED, 'tjedan'],
+];
+
+/** A tap on a reply-keyboard button arrives as text equal to its label; exact match after trim, else null. */
+export function quickButtonCommand(text: string): Command | null {
+  const trimmed = text.trim();
+  return QUICK_BUTTON_COMMANDS.find(([label]) => label === trimmed)?.[1] ?? null;
+}
+
 /**
  * What to do with an update. Non-owner updates and update types the bot does not use are ignored without an answer.
- * Every owner message that is not a known command gets the hint (also stickers, photos and other non-text messages).
+ * A quick button tap is routed like its command. Every owner message that is not a known command gets the hint
+ * (also stickers, photos and other non-text messages).
  */
 export function routeUpdate(update: TelegramUpdate, ownerChatId: number): Route {
   const { message, callback_query: query } = update;
   if (message) {
     if (!isOwner({ chatId: message.chat.id, fromId: message.from?.id }, ownerChatId)) return { kind: 'ignore' };
-    const command = message.text === undefined ? null : parseCommand(message.text);
+    const command = message.text === undefined ? null : (parseCommand(message.text) ?? quickButtonCommand(message.text));
     return command ? { kind: 'command', command, chatId: message.chat.id } : { kind: 'unknown', chatId: message.chat.id };
   }
   if (query) {

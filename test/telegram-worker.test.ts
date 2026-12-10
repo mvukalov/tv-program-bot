@@ -3,11 +3,19 @@
 /// <reference path="../src/worker/worker-configuration.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toProgrammeRow } from '../src/core/ingest';
-import { buildDayMessage, STARRED_MARKER, TEXT, UNSTARRED_MARKER } from '../src/core/messages';
+import { buildDayMessage, QUICK_BUTTONS, STARRED_MARKER, TEXT, UNSTARRED_MARKER } from '../src/core/messages';
 import type { Programme } from '../src/core/types';
 import type { DigestConfig, TelegramEnv } from '../src/worker/env';
+import { upsertProgrammes } from '../src/worker/store';
 import { handleTelegramWebhook } from '../src/worker/telegram';
-import { telegramClient, TelegramApiError, toInlineKeyboard, type TelegramClient } from '../src/worker/telegramApi';
+import {
+  quickReplyKeyboard,
+  telegramClient,
+  TelegramApiError,
+  toInlineKeyboard,
+  type TelegramClient,
+} from '../src/worker/telegramApi';
+import { createTestD1 } from './d1Sqlite';
 import { at, OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER, prog, withOldMarkers } from './helpers';
 
 const TOKEN = '123456:FAKE-token-for-tests-only-not-real-xxxx';
@@ -37,6 +45,23 @@ describe('telegramClient (fake fetch)', () => {
       { callback_query_id: 'cq', text: TEXT.starAdded },
     ]);
     expect(calls.every((c) => c.init.method === 'POST')).toBe(true);
+  });
+
+  it('sends the quick reply keyboard as reply_markup', async () => {
+    calls.length = 0;
+    const api = telegramClient(TOKEN, replying(200, { ok: true, result: {} }));
+    await api.sendMessage(42, 'Bok', quickReplyKeyboard());
+    expect(calls.map((c) => JSON.parse(String(c.init.body)))).toEqual([
+      {
+        chat_id: 42,
+        text: 'Bok',
+        reply_markup: {
+          keyboard: [[{ text: '📅 Tjedan' }, { text: '📆 Danas' }, { text: '🔔 Favoriti' }]],
+          is_persistent: true,
+          resize_keyboard: true,
+        },
+      },
+    ]);
   });
 
   it('throws TelegramApiError with code and description, never the token', async () => {
@@ -71,18 +96,20 @@ describe('handleTelegramWebhook (no D1 paths)', () => {
 
   function fakeApi(failSend = false) {
     const sent: string[] = [];
+    const markups: unknown[] = [];
     const answered: (string | undefined)[] = [];
     const api: TelegramClient = {
-      sendMessage: async (_chat, text) => {
+      sendMessage: async (_chat, text, markup) => {
         if (failSend) throw new TelegramApiError('sendMessage', 403, 'Forbidden: bot was blocked by the user');
         sent.push(text);
+        markups.push(markup);
       },
       editMessageText: async () => {},
       answerCallbackQuery: async (_id, text) => {
         answered.push(text);
       },
     };
-    return { api, sent, answered };
+    return { api, sent, markups, answered };
   }
   const message = (chatId: number, text: string) => ({
     update_id: 1,
@@ -107,6 +134,24 @@ describe('handleTelegramWebhook (no D1 paths)', () => {
     expect(await handleTelegramWebhook(SECRET, async () => message(OWNER, '/start'), { db: noDb, env, config, api })).toBe(200);
     expect(await handleTelegramWebhook(SECRET, async () => message(OWNER, 'bok'), { db: noDb, env, config, api })).toBe(200);
     expect(sent).toEqual([TEXT.start, TEXT.unknown]);
+  });
+
+  it('/start carries the persistent quick reply keyboard; the hint does not', async () => {
+    const { api, markups } = fakeApi();
+    await handleTelegramWebhook(SECRET, async () => message(OWNER, '/start'), { db: noDb, env, config, api });
+    await handleTelegramWebhook(SECRET, async () => message(OWNER, 'Danas'), { db: noDb, env, config, api });
+    expect(markups).toEqual([
+      { keyboard: [QUICK_BUTTONS.map((text) => ({ text }))], is_persistent: true, resize_keyboard: true },
+      undefined,
+    ]);
+  });
+
+  it('ignores a quick button tap from a stranger silently with 200', async () => {
+    const { api, sent } = fakeApi();
+    for (const label of QUICK_BUTTONS) {
+      expect(await handleTelegramWebhook(SECRET, async () => message(987, label), { db: noDb, env, config, api })).toBe(200);
+    }
+    expect(sent).toEqual([]);
   });
 
   it('ignores a stranger silently with 200', async () => {
@@ -314,4 +359,66 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     expect(edits).toEqual([]);
     expect(answered).toEqual([TEXT.programmeMissing]);
   });
+});
+
+describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
+  const OWNER = 5550001;
+  const SECRET = 's'.repeat(64);
+  const env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_WEBHOOK_SECRET: SECRET, TELEGRAM_CHAT_ID: OWNER, WEEKDAYS: [1, 2, 3, 4, 5] } as TelegramEnv;
+  const config: DigestConfig = {
+    channels: ['HRT 1', 'HRT 2', 'HRT 3'],
+    kinds: ['documentary'],
+    overrides: { alwaysDoc: [], alwaysShow: [] },
+    window: { startHour: 16, endHour: 24 },
+    weekdays: [1, 2, 3, 4, 5],
+    digestHour: 19,
+    dayCount: 5,
+  };
+  const today = [prog({ start: '2026-12-08T17:00:00Z', title: 'Prvi' }), prog({ start: '2026-12-08T18:00:00Z', title: 'Drugi' })];
+  const later = prog({ start: '2026-12-10T19:00:00Z', title: 'Četvrtak' });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Tuesday 8 Dec 2026, 13:00 in Zagreb.
+    vi.setSystemTime(at('2026-12-08T12:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Runs one owner message against a fresh database and records what the bot sent. */
+  async function run(text: string) {
+    const t = createTestD1();
+    await upsertProgrammes(
+      t.db,
+      [...today, later].map((p) => toProgrammeRow({ programme: p, kind: 'documentary' }, at('2026-12-08T06:00:00Z'))),
+    );
+    t.sqlite.prepare('INSERT INTO starred (programme_id, created_at) VALUES (?, ?)').run(later.id, '2026-12-08T06:00:00.000Z');
+    const sent: { text: string; markup: unknown }[] = [];
+    const api: TelegramClient = {
+      sendMessage: async (_chat, msg, markup) => {
+        sent.push({ text: msg, markup });
+      },
+      editMessageText: async () => {},
+      answerCallbackQuery: async () => {},
+    };
+    const body = async () => ({ update_id: 1, message: { message_id: 1, chat: { id: OWNER }, from: { id: OWNER }, text } });
+    expect(await handleTelegramWebhook(SECRET, body, { db: t.db, env, config, api })).toBe(200);
+    return sent;
+  }
+
+  // Each command's output names a seeded programme, so an empty or wrong answer cannot pass.
+  for (const [label, command, shows] of [
+    ['📅 Tjedan', '/digest', 'Četvrtak'],
+    ['📆 Danas', '/danas', 'Prvi'],
+    ['🔔 Favoriti', '/tjedan', 'Četvrtak'],
+  ] as const) {
+    it(`"${label}" sends exactly what ${command} sends`, async () => {
+      const viaCommand = await run(command);
+      expect(viaCommand.some((m) => m.text.includes(shows))).toBe(true);
+      expect(viaCommand.some((m) => m.text === TEXT.unknown)).toBe(false);
+      expect(await run(label)).toEqual(viaCommand);
+      expect(await run(`  ${label} `)).toEqual(viaCommand);
+    });
+  }
 });

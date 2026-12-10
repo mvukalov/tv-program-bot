@@ -9,6 +9,10 @@ import {
   idsFromKeyboard,
   modeFromKeyboard,
   parseStarCallback,
+  QUICK_BUTTON_STARRED,
+  QUICK_BUTTON_TODAY,
+  QUICK_BUTTON_WEEK,
+  QUICK_BUTTONS,
   STARRED_MARKER,
   TELEGRAM_TEXT_LIMIT,
   TEXT,
@@ -170,6 +174,20 @@ describe('buildStarredList', () => {
       expect(text).not.toContain(OLD_UNSTARRED_MARKER);
       expect(text).not.toContain(OLD_STARRED_MARKER);
     }
+  });
+});
+
+describe('quick buttons', () => {
+  it('has three labels in order: week, today, starred', () => {
+    expect(QUICK_BUTTONS).toEqual(['📅 Tjedan', '📆 Danas', '🔔 Favoriti']);
+    expect(QUICK_BUTTONS).toEqual([QUICK_BUTTON_WEEK, QUICK_BUTTON_TODAY, QUICK_BUTTON_STARRED]);
+  });
+  it('labels are distinct and none starts with "/" (a label must never look like a command)', () => {
+    expect(new Set(QUICK_BUTTONS).size).toBe(QUICK_BUTTONS.length);
+    for (const label of QUICK_BUTTONS) expect(label.startsWith('/')).toBe(false);
+  });
+  it('/start mentions the buttons below the field', () => {
+    expect(TEXT.start.endsWith('\n\nIli koristi gumbe ispod polja za poruku.')).toBe(true);
   });
 });
 
