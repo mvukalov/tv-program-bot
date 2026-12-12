@@ -7,7 +7,7 @@ import {
   TELEGRAM_TEXT_LIMIT,
   UNSTARRED_MARKER,
 } from '../src/core/messages';
-import { toggleStar } from '../src/core/stars';
+import { decideCardTap, toggleStar } from '../src/core/stars';
 import { at, prog } from './helpers';
 
 const now = at('2026-12-08T12:00:00Z');
@@ -42,6 +42,33 @@ describe('toggleStar', () => {
       starred = d.action === 'add';
     }
     expect(starred).toBe(false);
+  });
+});
+
+describe('decideCardTap', () => {
+  const future = { start: now + 1 };
+  const started = { start: now };
+  const decide = (action: 'set' | 'unset', isStarred: boolean, programme: { start: number } | null = future) =>
+    decideCardTap({ action, programme, isStarred, now });
+
+  it('does what the button says and writes only when the state changes', () => {
+    expect(decide('set', false)).toEqual({ action: 'set', write: true });
+    expect(decide('set', true)).toEqual({ action: 'set', write: false });
+    expect(decide('unset', true)).toEqual({ action: 'unset', write: true });
+    expect(decide('unset', false)).toEqual({ action: 'unset', write: false });
+  });
+
+  it('started programme: no new star, but an existing one stays or can be removed', () => {
+    expect(decide('set', false, started)).toEqual({ action: 'started' });
+    expect(decide('set', true, started)).toEqual({ action: 'set', write: false });
+    expect(decide('unset', true, started)).toEqual({ action: 'unset', write: true });
+  });
+
+  it('missing programme: only an existing star can still be removed', () => {
+    expect(decide('set', false, null)).toEqual({ action: 'missing' });
+    expect(decide('set', true, null)).toEqual({ action: 'missing' });
+    expect(decide('unset', false, null)).toEqual({ action: 'missing' });
+    expect(decide('unset', true, null)).toEqual({ action: 'unset', write: true });
   });
 });
 

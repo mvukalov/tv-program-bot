@@ -98,7 +98,7 @@ export async function runDigest(
     await sendMessages(api, chatId, cardDayMessages(day, starred));
     // Part of the last day: if this line fails, that day stays unmarked and the next hourly run sends it again.
     if (i === cards.days.length - 1 && cards.skipped > 0) {
-      await api.sendMessage(chatId, skippedLine(cards.skipped));
+      await api.sendMessage(chatId, skippedLine(cards.skipped, 'digest'));
       run.skipped = cards.skipped;
     }
     run.sent++;

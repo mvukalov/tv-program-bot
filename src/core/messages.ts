@@ -51,14 +51,17 @@ const VIEW_PREFIX = 'x:';
 /** Below this many characters a shortened description says nothing; descriptions are dropped instead. */
 const MIN_DESC_BUDGET = 20;
 
-/** callback_data carries only the programme id: "t:<channelId>|<startUtcIso>" (~39 bytes). */
-export function starCallbackData(programmeId: string): string {
-  const data = `${STAR_PREFIX}${programmeId}`;
+/** "<prefix><programme id>" (~39 bytes); throws when it would not fit Telegram's limit. */
+export function programmeCallbackData(prefix: string, programmeId: string): string {
+  const data = `${prefix}${programmeId}`;
   if (new TextEncoder().encode(data).length > CALLBACK_DATA_MAX_BYTES) {
     throw new Error(`callback_data too long for Telegram: ${data}`);
   }
   return data;
 }
+
+/** List button: "t:<channelId>|<startUtcIso>" toggles the star. Only list messages use it; cards see cards.ts. */
+export const starCallbackData = (programmeId: string): string => programmeCallbackData(STAR_PREFIX, programmeId);
 
 export function parseStarCallback(data: string): string | null {
   return data.startsWith(STAR_PREFIX) && data.length > STAR_PREFIX.length ? data.slice(STAR_PREFIX.length) : null;
@@ -80,8 +83,7 @@ export function parseViewCallback(data: string): DayView | null {
   }
 }
 
-/** callback_data of a button Telegram sent back, or '' when it has none. */
-export const callbackDataOf = (b: object): string =>
+const callbackDataOf = (b: object): string =>
   'callback_data' in b && typeof b.callback_data === 'string' ? b.callback_data : '';
 
 /**
@@ -224,7 +226,7 @@ function fullViewBudget(items: readonly Programme[], withoutDescLength: number, 
 /** /tjedan (Worker) and /moji (prototype): starred programmes that have not ended yet, with start times. */
 export function buildStarredList(programmes: readonly Programme[], now: number, limit = TELEGRAM_TEXT_LIMIT): string {
   const upcoming = programmes.filter((p) => p.stop > now).sort(compareProgrammes);
-  if (upcoming.length === 0) return `Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ${STARRED_MARKER}.`;
+  if (upcoming.length === 0) return `Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i spremi emisiju u favorite.`;
 
   const header = `${STARRED_MARKER} Označene emisije:`;
   const lines = upcoming.map(
@@ -286,7 +288,7 @@ export const TEXT = {
     `⚠️ Maknuto iz rasporeda: ${p.title} (${p.channel}, ${formatTime(p.start)}). Zvjezdica je uklonjena.`,
   start:
     'Bok! Svake nedjelje u 19 h šaljem dokumentarce s HRT 1, 2 i 3 za radne dane (16–24 h). ' +
-    `Označi ${STARRED_MARKER} one koje želiš gledati.\n\n` +
+    `Tapni ${UNSTARRED_MARKER} Spremi u favorite kod onih koje želiš gledati.\n\n` +
     '/danas – današnji dokumentarci koji tek dolaze\n' +
     '/tjedan – tvoje označene emisije koje tek dolaze\n' +
     '/digest – pregled za sljedećih 5 radnih dana, odmah\n\n' +

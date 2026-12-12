@@ -1,4 +1,12 @@
-import { buildCard, isCardKeyboard, MAX_MESSAGES_COMMAND, planCards, skippedLine, todayMessages } from '../core/cards';
+import {
+  buildCard,
+  MAX_MESSAGES_COMMAND,
+  parseCardCallback,
+  planCards,
+  skippedLine,
+  todayMessages,
+  type CardAction,
+} from '../core/cards';
 import { nextDigestDays, selectForDay } from '../core/digest';
 import {
   buildDayMessage,
@@ -12,7 +20,7 @@ import {
   type DayView,
   type KeyboardButton,
 } from '../core/messages';
-import { toggleStar } from '../core/stars';
+import { decideCardTap, toggleStar } from '../core/stars';
 import {
   isMessageNotModified,
   routeUpdate,
@@ -74,6 +82,11 @@ async function handleRoute(route: Route, deps: TelegramDeps): Promise<void> {
       await handleCommand(route.command, route.chatId, deps);
       return;
     case 'star': {
+      const card = parseCardCallback(route.data);
+      if (card !== null) {
+        await onCardTap(route, card, deps);
+        return;
+      }
       const view = parseViewCallback(route.data);
       await (view === null ? onStarTap(route, deps) : onViewTap(route, view, deps));
       return;
@@ -108,7 +121,7 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
       );
       console.log(`telegram: /danas items=${items.length} skipped=${plan.skipped}`);
       await sendMessages(api, chatId, todayMessages(plan, starred));
-      if (plan.skipped > 0) await api.sendMessage(chatId, skippedLine(plan.skipped));
+      if (plan.skipped > 0) await api.sendMessage(chatId, skippedLine(plan.skipped, 'danas'));
       return;
     }
     case 'tjedan': {
@@ -130,9 +143,56 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
 }
 
 /**
- * Star toggle. A card is redrawn as a card, an old list message as a list. The message's own keyboard holds the
- * programme ids in message order, so an edited list keeps its order and nothing is stored per message. The callback
- * query is always answered, even on errors.
+ * Card button ("s:" / "u:"): sets or removes the star as the button says, then redraws the card to the state in D1,
+ * so a stale card corrects itself. The callback query is always answered, even on errors.
+ */
+async function onCardTap(
+  route: Extract<Route, { kind: 'star' }>,
+  { action, id }: { action: CardAction; id: string },
+  { db, api }: TelegramDeps,
+): Promise<void> {
+  let toast: string = TEXT.error;
+  let outcome = 'error';
+  try {
+    const now = Date.now();
+    const [programmes, starred] = await Promise.all([programmesByIds(db, [id]), starredAmong(db, [id])]);
+    const programme = programmes[0] ?? null;
+    const decision = decideCardTap({ action, programme, isStarred: starred.has(id), now });
+    switch (decision.action) {
+      case 'missing':
+        outcome = 'missing';
+        toast = TEXT.programmeMissing;
+        return;
+      case 'started':
+        outcome = 'started';
+        toast = TEXT.programmeStarted;
+        return;
+      case 'set':
+        if (decision.write) await addStar(db, id, now);
+        toast = TEXT.starAdded;
+        break;
+      case 'unset':
+        if (decision.write) await removeStar(db, id);
+        toast = TEXT.starRemoved;
+        break;
+      default: {
+        const unreachable: never = decision;
+        throw new Error(`unknown card decision ${JSON.stringify(unreachable)}`);
+      }
+    }
+    outcome = `${decision.action}${decision.write ? '' : ' (no change)'}`;
+    if (programme === null || route.message === null) return;
+    await editMessage(api, route.message, buildCard(programme, decision.action === 'set'));
+  } finally {
+    console.log(`telegram: card ${outcome}`);
+    await api.answerCallbackQuery(route.callbackQueryId, toast);
+  }
+}
+
+/**
+ * Star toggle on an old list message ("t:"). The message's own keyboard holds the programme ids in message order, so
+ * the edited list keeps its order and nothing is stored per message. The callback query is always answered, even on
+ * errors.
  */
 async function onStarTap(route: Extract<Route, { kind: 'star' }>, { db, config, api }: TelegramDeps): Promise<void> {
   let toast: string = TEXT.error;
@@ -174,12 +234,7 @@ async function onStarTap(route: Extract<Route, { kind: 'star' }>, { db, config, 
       }
     }
 
-    if (route.message?.keyboard && isCardKeyboard(route.message.keyboard)) {
-      if (programme) await editMessage(api, route.message, buildCard(programme, starred.has(id)));
-      return;
-    }
-    // Old list message: rebuild in the keyboard's order. No keyboard (message too old for Telegram to show): the star
-    // is saved, no edit.
+    // Rebuild in the keyboard's order. No keyboard (message too old for Telegram to show): the star is saved, no edit.
     const items = itemsForIds(ids, programmes);
     const firstItem = items[0];
     if (firstItem === undefined || route.message === null) return;

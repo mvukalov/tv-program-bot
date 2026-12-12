@@ -77,10 +77,10 @@ describe('runDigest cards', () => {
       ]);
       expect(t.sent.map((m) => m.silent)).toEqual([false, true, true, false, false, false, false]);
       expect(t.sent[1]?.markup).toEqual({
-        inline_keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `t:${monday[0]!.id}` }]],
+        inline_keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `s:${monday[0]!.id}` }]],
       });
       expect(t.sent[2]?.markup).toEqual({
-        inline_keyboard: [[{ text: '⭐ Spremljeno · ukloni', callback_data: `t:${monday[1]!.id}` }]],
+        inline_keyboard: [[{ text: '⭐ Spremljeno · ukloni', callback_data: `u:${monday[1]!.id}` }]],
       });
       expect(await t.marked()).toEqual(mode === 'cron' ? KEYS : []);
     });

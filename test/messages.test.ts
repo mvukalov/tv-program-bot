@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CARD_BUTTON_SAVE } from '../src/core/cards';
 import {
   buildDayMessage,
   buildStarredList,
@@ -198,11 +199,11 @@ describe('buildStarredList', () => {
   });
   it('explains when nothing is starred', () => {
     expect(buildStarredList([], now)).toBe(
-      `Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i označi ${STARRED_MARKER}.`,
+      `Nemaš označenih emisija koje tek dolaze. Pošalji /danas ili /digest i spremi emisiju u favorite.`,
     );
   });
-  it('/start and the star toast use the new marker', () => {
-    expect(TEXT.start).toContain(`Označi ${STARRED_MARKER} one koje želiš gledati.`);
+  it('/start names the card button; the star toast uses the new marker', () => {
+    expect(TEXT.start).toContain(`Tapni ${CARD_BUTTON_SAVE} kod onih koje želiš gledati.`);
     expect(TEXT.starAdded).toBe(`${STARRED_MARKER} Spremljeno`);
     expect(STARRED_MARKER).toBe('⭐');
     for (const text of [TEXT.start, TEXT.starAdded]) {
