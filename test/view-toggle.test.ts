@@ -8,21 +8,23 @@ import {
   parseStarCallback,
   parseViewCallback,
   STARRED_MARKER,
+  starButtonLabel,
   TELEGRAM_TEXT_LIMIT,
   TEXT,
   toggleCallbackData,
   UNSTARRED_MARKER,
   type KeyboardButton,
 } from '../src/core/messages';
-import { at, MIN, OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER, prog, withOldMarkers } from './helpers';
+import { asOldNumberedKeyboard, at, MIN, OLD_MARKER_PAIRS, prog } from './helpers';
 
 const window = { startHour: 16, endHour: 24 };
 const day = '2026-12-08';
 const toTelegram = (rows: KeyboardButton[][]) => rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
-const descOf = (text: string, n: number): string => {
-  const line = text.split('\n').find((l) => l.replace(`${STARRED_MARKER} `, '').startsWith(`${n}. `)) ?? '';
-  return line.split(' – ')[1] ?? '';
-};
+/** Programme lines of a day message (no numbers: "[★ ]HH:MM · channel · …"). */
+const programmeLines = (text: string): string[] =>
+  text.split('\n').filter((l) => /^\d\d:\d\d · /.test(l.replace(`${STARRED_MARKER} `, '')));
+/** Description of the n-th programme line (1-based). */
+const descOf = (text: string, n: number): string => programmeLines(text)[n - 1]?.split(' – ')[1] ?? '';
 const longDesc = 'Dugi opis emisije o prirodi i ljudima. '.repeat(10).trim();
 const items = [
   prog({ start: '2026-12-08T17:00:00Z', title: 'Prvi', desc: longDesc }),
@@ -46,13 +48,13 @@ describe('full and short view', () => {
     expect(short).toEqual(buildDayMessage(day, items, new Set(), window));
   });
 
-  it('keeps numbering, ids and star buttons the same in both views', () => {
+  it('keeps ids and star buttons the same in both views', () => {
     const starred = new Set([items[1]!.id]);
     const full = buildDayMessage(day, items, starred, window, { view: 'full' });
     const short = buildDayMessage(day, items, starred, window, { view: 'short' });
     expect(full.ids).toEqual(short.ids);
     expect(full.keyboard.slice(1)).toEqual(short.keyboard.slice(1));
-    expect(full.text).toContain(`\n${STARRED_MARKER} 2. `);
+    expect(full.text).toContain(`\n${STARRED_MARKER} 19:00 · HRT 2 · Drugi`);
   });
 });
 
@@ -101,7 +103,7 @@ describe('modeFromKeyboard and idsFromKeyboard with the toggle row', () => {
     expect(modeFromKeyboard([[{ text: 'url only' }]])).toBe('short');
   });
 
-  it('still returns the programme ids in number order', () => {
+  it('still returns the programme ids in message order', () => {
     const seven = manyItems(7, () => 'Opis.');
     for (const view of ['short', 'full'] as const) {
       const msg = buildDayMessage(day, seven, new Set(), window, { view });
@@ -121,7 +123,7 @@ describe('toggle row position', () => {
   it('is the first row, above the star rows, in the short and in the full view', () => {
     for (const view of ['short', 'full'] as const) {
       const msg = buildDayMessage(day, seven, new Set(), window, { view });
-      expect(msg.keyboard.map((r) => r.length)).toEqual([1, 5, 2]);
+      expect(msg.keyboard.map((r) => r.length)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
       expect(msg.keyboard[0]?.[0]?.data).toBe(view === 'short' ? 'x:full' : 'x:short');
       expect(msg.keyboard.slice(1).flat().every((b) => b.data.startsWith('t:'))).toBe(true);
     }
@@ -138,25 +140,30 @@ describe('toggle row position', () => {
     const old = legacyKeyboard('full');
     const rebuilt = buildDayMessage(day, seven, new Set([seven[0]!.id]), window, { view: modeFromKeyboard(old) });
     expect(rebuilt.keyboard[0]).toEqual([{ text: '📄 Kraće', data: 'x:short' }]);
-    expect(rebuilt.keyboard[1]?.[0]).toEqual({ text: `${STARRED_MARKER} 1`, data: `t:${seven[0]!.id}` });
+    expect(rebuilt.keyboard[1]?.[0]).toEqual({ text: starButtonLabel(seven[0]!, true), data: `t:${seven[0]!.id}` });
     expect(idsFromKeyboard(toTelegram(rebuilt.keyboard))).toEqual(idsFromKeyboard(old));
   });
 
-  it('old messages with ✅ / ⭐ buttons keep ids and view and are redrawn with 🔔 / 🔕', () => {
-    for (const view of ['short', 'full'] as const) {
-      const sent = buildDayMessage(day, seven, new Set([seven[1]!.id]), window, { view });
-      const old = withOldMarkers(toTelegram(sent.keyboard));
-      expect(old[1]?.slice(0, 2).map((b) => b.text)).toEqual([`${OLD_UNSTARRED_MARKER} 1`, `${OLD_STARRED_MARKER} 2`]);
-      expect(idsFromKeyboard(old)).toEqual(seven.map((p) => p.id));
-      expect(modeFromKeyboard(old)).toBe(view);
+  it('old numbered messages (🔔 / 🔕 and ✅ / ⭐) keep ids and view and are redrawn with one ★ / ☆ button each', () => {
+    for (const markers of OLD_MARKER_PAIRS) {
+      for (const view of ['short', 'full'] as const) {
+        const sent = buildDayMessage(day, seven, new Set([seven[1]!.id]), window, { view });
+        const old = asOldNumberedKeyboard(toTelegram(sent.keyboard), markers);
+        expect(old.map((r) => r.length)).toEqual([1, 5, 2]);
+        expect(old[1]?.slice(0, 2).map((b) => b.text)).toEqual([`${markers.unstarred} 1`, `${markers.starred} 2`]);
+        expect(idsFromKeyboard(old)).toEqual(seven.map((p) => p.id));
+        expect(modeFromKeyboard(old)).toBe(view);
 
-      const rebuilt = buildDayMessage(day, seven, new Set([seven[1]!.id]), window, { view: modeFromKeyboard(old) });
-      const texts = rebuilt.keyboard.slice(1).flat().map((b) => b.text);
-      expect(texts.slice(0, 2)).toEqual([`${UNSTARRED_MARKER} 1`, `${STARRED_MARKER} 2`]);
-      expect(rebuilt.text).toContain(`\n${STARRED_MARKER} 2. `);
-      for (const marker of [OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER]) {
-        expect(rebuilt.text).not.toContain(marker);
-        expect(texts.some((t) => t.includes(marker))).toBe(false);
+        const rebuilt = buildDayMessage(day, seven, new Set([seven[1]!.id]), window, { view: modeFromKeyboard(old) });
+        expect(rebuilt.keyboard.map((r) => r.length)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
+        const texts = rebuilt.keyboard.slice(1).flat().map((b) => b.text);
+        expect(texts.slice(0, 2)).toEqual([starButtonLabel(seven[0]!, false), starButtonLabel(seven[1]!, true)]);
+        expect(rebuilt.text).toContain(`\n${STARRED_MARKER} 16:04 · `);
+        expect(rebuilt.text).not.toMatch(/^(?:\S+ )?\d+\. /m);
+        for (const marker of [markers.starred, markers.unstarred]) {
+          expect(rebuilt.text).not.toContain(marker);
+          expect(texts.some((t) => t.includes(marker))).toBe(false);
+        }
       }
     }
   });
@@ -173,7 +180,7 @@ describe('star and view toggles keep each other', () => {
     expect(modeFromKeyboard(toTelegram(after.keyboard))).toBe('full');
     expect(after.keyboard[0]).toEqual([{ text: '📄 Kraće', data: 'x:short' }]);
     expect(descOf(after.text, 1)).toBe(longDesc);
-    expect(after.text).toContain(`${STARRED_MARKER} 1. `);
+    expect(after.text).toContain(`${STARRED_MARKER} 18:00 · HRT 2 · Prvi`);
   });
 
   it('a star tap in the short view keeps the short view', () => {
@@ -189,9 +196,9 @@ describe('star and view toggles keep each other', () => {
     const back = buildDayMessage(day, items, starred, window, { view: 'short' });
     for (const msg of [full, back]) {
       expect(msg.keyboard.flat().map((b) => b.text).slice(1, 4)).toEqual([
-        `${STARRED_MARKER} 1`,
-        `${UNSTARRED_MARKER} 2`,
-        `${STARRED_MARKER} 3`,
+        `${STARRED_MARKER} 18:00 Prvi`,
+        `${UNSTARRED_MARKER} 19:00 Drugi`,
+        `${STARRED_MARKER} 20:00 Treći`,
       ]);
       expect(msg.text.split('\n').filter((l) => l.startsWith(`${STARRED_MARKER} `))).toHaveLength(2);
     }
@@ -251,7 +258,7 @@ describe('full view over the 4096 limit', () => {
     expect(cut.length).toBeGreaterThan(DESC_MAX_CHARS);
     expect(msg.keyboard).toEqual([
       [{ text: '📄 Kraće', data: 'x:short' }],
-      [{ text: `${UNSTARRED_MARKER} 1`, data: `t:${one[0]!.id}` }],
+      [{ text: `${UNSTARRED_MARKER} 20:00 Jedina`, data: `t:${one[0]!.id}` }],
     ]);
   });
 
@@ -266,7 +273,7 @@ describe('full view over the 4096 limit', () => {
     expect(msg.keyboard[0]).toEqual([{ text: '📄 Kraće', data: 'x:short' }]);
   });
 
-  it('as the last resort cuts items from the end with a footer, numbering and keyboard consistent', () => {
+  it('as the last resort cuts items from the end with a footer, lines and keyboard consistent', () => {
     const msg = buildDayMessage(day, manyItems(120, () => 'z'.repeat(300), 'T'.repeat(60)), new Set(), window, {
       view: 'full',
     });

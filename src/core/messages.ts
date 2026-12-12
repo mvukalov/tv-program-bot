@@ -5,15 +5,20 @@ import { compareProgrammes, type Programme } from './types';
 /** Telegram text limit (UTF-16 code units, which is what String.length counts). */
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const DESC_MAX_CHARS = 100;
-export const BUTTONS_PER_ROW = 5;
+/** Telegram allows at most 100 buttons per inline keyboard; the toggle row counts too. */
+export const MAX_BUTTONS = 100;
+/** Titles in star button labels are cut to this many characters ("…" included). */
+export const BUTTON_TITLE_MAX_CHARS = 28;
 /** Marker of a starred programme (it gets reminders): line prefix and star button. */
-export const STARRED_MARKER = '🔔';
+export const STARRED_MARKER = '★';
 /** Marker of an unstarred programme: star button only, no prefix in the text line. */
-export const UNSTARRED_MARKER = '🔕';
+export const UNSTARRED_MARKER = '☆';
 /** Persistent reply keyboard (sent with /start): a tap arrives as a text message equal to the label. */
 export const QUICK_BUTTON_WEEK = '📅 Tjedan';
 export const QUICK_BUTTON_TODAY = '📆 Danas';
 export const QUICK_BUTTON_STARRED = `${STARRED_MARKER} Favoriti`;
+/** Label of the starred quick button before the ★ markers; reply keyboards already in the chat still send it. */
+export const LEGACY_QUICK_BUTTON_STARRED = '🔔 Favoriti';
 /** One row, in this order. */
 export const QUICK_BUTTONS = [QUICK_BUTTON_WEEK, QUICK_BUTTON_TODAY, QUICK_BUTTON_STARRED] as const;
 
@@ -35,7 +40,7 @@ export interface DayMessageOptions {
 export interface BuiltDayMessage {
   text: string;
   keyboard: KeyboardButton[][];
-  /** Programme ids in the order of their numbers (number n = ids[n - 1]). */
+  /** Programme ids in the order of their lines and star buttons. */
   ids: string[];
 }
 
@@ -87,8 +92,9 @@ export function modeFromKeyboard(rows: ReadonlyArray<ReadonlyArray<object>>): Da
 }
 
 /**
- * Recovers the programme ids of a digest message from its own inline keyboard, in number order.
- * Keeps numbering stable when the message is edited, without storing anything per message.
+ * Recovers the programme ids of a digest message from its own inline keyboard, in button order.
+ * Keeps the order stable when the message is edited, without storing anything per message. Works for any layout
+ * (old numbered buttons too): only callback_data is read, never the label.
  */
 export function idsFromKeyboard(rows: ReadonlyArray<ReadonlyArray<object>>): string[] {
   return rows.flat().flatMap((b) => {
@@ -135,23 +141,23 @@ export function evenBudget(lengths: readonly number[], available: number): numbe
 const DESC_SEPARATOR = ' – ';
 
 /**
- * "1. 19:22 · HRT 2 · Title (Dokumentarni) – description…"; starred lines get a STARRED_MARKER prefix.
+ * "19:22 · HRT 2 · Title (Dokumentarni) – description…"; starred lines get a STARRED_MARKER prefix.
  * `descMax`: maximum description length (Infinity for the whole text), or null for no description.
  */
-export function programmeLine(n: number, p: Programme, starred: boolean, descMax: number | null): string {
+export function programmeLine(p: Programme, starred: boolean, descMax: number | null): string {
   const genres = p.categories.length > 0 ? ` (${p.categories.join(', ')})` : '';
   const desc = descMax !== null && p.desc ? `${DESC_SEPARATOR}${truncate(p.desc, descMax)}` : '';
-  return `${starred ? `${STARRED_MARKER} ` : ''}${n}. ${formatTime(p.start)} · ${p.channel} · ${p.title}${genres}${desc}`;
+  return `${starred ? `${STARRED_MARKER} ` : ''}${formatTime(p.start)} · ${p.channel} · ${p.title}${genres}${desc}`;
 }
 
+/** Star button label: "☆ 19:22 Title", the title cut to BUTTON_TITLE_MAX_CHARS. */
+export function starButtonLabel(p: Programme, starred: boolean): string {
+  return `${starred ? STARRED_MARKER : UNSTARRED_MARKER} ${formatTime(p.start)} ${truncate(p.title, BUTTON_TITLE_MAX_CHARS)}`;
+}
+
+/** One row per programme, in message order. */
 function keyboardFor(items: readonly Programme[], starred: ReadonlySet<string>): KeyboardButton[][] {
-  const rows: KeyboardButton[][] = [];
-  items.forEach((p, i) => {
-    if (i % BUTTONS_PER_ROW === 0) rows.push([]);
-    const n = i + 1;
-    rows[rows.length - 1]?.push({ text: `${starred.has(p.id) ? STARRED_MARKER : UNSTARRED_MARKER} ${n}`, data: starCallbackData(p.id) });
-  });
-  return rows;
+  return items.map((p) => [{ text: starButtonLabel(p, starred.has(p.id)), data: starCallbackData(p.id) }]);
 }
 
 /** The toggle row (first row of the keyboard): switches to the other view. */
@@ -164,7 +170,8 @@ function toggleRow(view: DayView): KeyboardButton[] {
 /**
  * One digest message for one day. Short view: descriptions cut to DESC_MAX_CHARS. Full view: whole descriptions; if
  * the text would exceed the limit, all descriptions are first cut evenly to one computed budget. Last resort for
- * both views: descriptions are dropped, then items are cut from the end and a footer says how many.
+ * both views: descriptions are dropped, then items are cut from the end and a footer says how many. Items beyond
+ * MAX_BUTTONS (toggle row included) are cut the same way, so the keyboard never exceeds Telegram's button limit.
  */
 export function buildDayMessage(
   dayKey: string,
@@ -180,13 +187,13 @@ export function buildDayMessage(
 
   const header = `📺 ${formatDayHeader(dayKey)} · dokumentarci ${range}`;
   const render = (count: number, descMax: number | null): string => {
-    const lines = items.slice(0, count).map((p, i) => programmeLine(i + 1, p, starred.has(p.id), descMax));
+    const lines = items.slice(0, count).map((p) => programmeLine(p, starred.has(p.id), descMax));
     const rest = items.length - count;
     const footer = rest > 0 ? `\n\n… i još ${rest} (poruka bi bila preduga za Telegram)` : '';
     return `${header}\n\n${lines.join('\n\n')}${footer}`;
   };
 
-  let count = items.length;
+  let count = Math.min(items.length, MAX_BUTTONS - (toggle ? 1 : 0));
   let text = render(count, view === 'full' ? Number.POSITIVE_INFINITY : DESC_MAX_CHARS);
   if (text.length > limit && view === 'full') {
     const budget = fullViewBudget(items, render(count, null).length, limit);

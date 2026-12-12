@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDayMessage,
   buildStarredList,
+  BUTTON_TITLE_MAX_CHARS,
   croatianPlural,
   DESC_MAX_CHARS,
   formatOffset,
   formatReminder,
   idsFromKeyboard,
+  LEGACY_QUICK_BUTTON_STARRED,
+  MAX_BUTTONS,
   modeFromKeyboard,
   parseStarCallback,
   QUICK_BUTTON_STARRED,
@@ -14,12 +17,13 @@ import {
   QUICK_BUTTON_WEEK,
   QUICK_BUTTONS,
   STARRED_MARKER,
+  starButtonLabel,
   TELEGRAM_TEXT_LIMIT,
   TEXT,
   truncate,
   UNSTARRED_MARKER,
 } from '../src/core/messages';
-import { at, MIN, OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER, prog, withOldMarkers } from './helpers';
+import { asOldNumberedKeyboard, at, MIN, OLD_MARKER_PAIRS, prog } from './helpers';
 
 const window = { startHour: 16, endHour: 24 };
 const toTelegram = (rows: { text: string; data: string }[][]) =>
@@ -38,53 +42,54 @@ const items = [
 ];
 
 describe('buildDayMessage', () => {
-  it('numbers the lines and uses "HH:MM · channel · title (genres) – description"', () => {
+  it('has no numbers and uses "HH:MM · channel · title (genres) – description"', () => {
     const msg = buildDayMessage(day, items, new Set(), window);
     expect(msg.text).toContain('📺 Utorak, 8. 12. · dokumentarci 16–24 h');
-    expect(msg.text).toContain('1. 19:25 · HRT 2 · Nacionalni parkovi iz zraka: Island (Dokumentarni) – Kratki opis.');
-    expect(msg.text).toMatch(/\n2\. 20:15 · HRT 1 · Digitalna klopka \(Dokumentarni, Znanost\) – x+…/);
+    expect(msg.text).toContain('\n19:25 · HRT 2 · Nacionalni parkovi iz zraka: Island (Dokumentarni) – Kratki opis.');
+    expect(msg.text).toMatch(/\n20:15 · HRT 1 · Digitalna klopka \(Dokumentarni, Znanost\) – x+…/);
+    expect(msg.text).not.toMatch(/^(?:\S+ )?\d+\. /m);
     expect(msg.ids).toEqual(items.map((p) => p.id));
   });
 
   it('shortens descriptions to about 100 characters', () => {
-    const line = buildDayMessage(day, items, new Set(), window).text.split('\n').find((l) => l.startsWith('2.')) ?? '';
+    const line = buildDayMessage(day, items, new Set(), window).text.split('\n').find((l) => l.startsWith('20:15')) ?? '';
     const desc = line.split(' – ')[1] ?? '';
     expect(desc.length).toBeLessThanOrEqual(DESC_MAX_CHARS);
     expect(desc.endsWith('…')).toBe(true);
   });
 
-  it('builds 🔕 buttons carrying the programme id, five per row, and 🔔 for starred items', () => {
+  it('builds one star button per row, "<marker> HH:MM <title>", carrying the programme id', () => {
     const seven = Array.from({ length: 7 }, (_, i) => prog({ start: `2026-12-08T${16 + i}:00:00Z`, title: `D${i}` }));
     const starred = new Set([seven[1]?.id ?? '']);
     const msg = buildDayMessage(day, seven, starred, window);
-    expect(msg.keyboard.map((r) => r.length)).toEqual([1, 5, 2]);
-    expect(msg.keyboard[1]?.[0]).toEqual({ text: `${UNSTARRED_MARKER} 1`, data: `t:${seven[0]?.id}` });
-    expect(msg.keyboard[1]?.[1]).toEqual({ text: `${STARRED_MARKER} 2`, data: `t:${seven[1]?.id}` });
-    expect(msg.text).toContain(`\n${STARRED_MARKER} 2. `);
+    expect(msg.keyboard.map((r) => r.length)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
+    expect(msg.keyboard[1]?.[0]).toEqual({ text: `${UNSTARRED_MARKER} 17:00 D0`, data: `t:${seven[0]?.id}` });
+    expect(msg.keyboard[2]?.[0]).toEqual({ text: `${STARRED_MARKER} 18:00 D1`, data: `t:${seven[1]?.id}` });
+    expect(msg.text).toContain(`\n${STARRED_MARKER} 18:00 · HRT 2 · D1`);
   });
 
-  it('prefixes only starred lines with 🔔; unstarred lines have no marker', () => {
+  it('prefixes only starred lines with ★; unstarred lines have no marker', () => {
     const two = [prog({ start: '2026-12-08T17:00:00Z', title: 'A' }), prog({ start: '2026-12-08T18:00:00Z', title: 'B' })];
     const lines = buildDayMessage(day, two, new Set([two[0]!.id]), window).text.split('\n');
-    expect(lines.filter((l) => l.startsWith(`${STARRED_MARKER} 1. `))).toHaveLength(1);
-    expect(lines.filter((l) => l.startsWith('2. '))).toHaveLength(1);
+    expect(lines.filter((l) => l.startsWith(`${STARRED_MARKER} 18:00 · `))).toHaveLength(1);
+    expect(lines.filter((l) => l.startsWith('19:00 · '))).toHaveLength(1);
     expect(lines.some((l) => l.startsWith(UNSTARRED_MARKER))).toBe(false);
-    expect(STARRED_MARKER).toBe('🔔');
-    expect(UNSTARRED_MARKER).toBe('🔕');
+    expect(STARRED_MARKER).toBe('★');
+    expect(UNSTARRED_MARKER).toBe('☆');
   });
 
-  it('reads ids and view from an old keyboard (✅ / ⭐ buttons) exactly like from a new one', () => {
+  it('reads ids and view from an old numbered keyboard (🔔 / 🔕 and ✅ / ⭐) exactly like from a new one', () => {
     const three = ['17', '18', '19'].map((h) => prog({ start: `2026-12-08T${h}:00:00Z` }));
-    for (const view of ['short', 'full'] as const) {
-      const sent = toTelegram(buildDayMessage(day, three, new Set([three[1]!.id]), window, { view }).keyboard);
-      const old = withOldMarkers(sent);
-      expect(old.flat().map((b) => b.text).slice(1)).toEqual([
-        `${OLD_UNSTARRED_MARKER} 1`,
-        `${OLD_STARRED_MARKER} 2`,
-        `${OLD_UNSTARRED_MARKER} 3`,
-      ]);
-      expect(idsFromKeyboard(old)).toEqual(idsFromKeyboard(sent));
-      expect(modeFromKeyboard(old)).toBe(view);
+    for (const markers of OLD_MARKER_PAIRS) {
+      for (const view of ['short', 'full'] as const) {
+        const sent = toTelegram(buildDayMessage(day, three, new Set([three[1]!.id]), window, { view }).keyboard);
+        const old = asOldNumberedKeyboard(sent, markers);
+        expect(old.map((r) => r.map((b) => b.text)).slice(1)).toEqual([
+          [`${markers.unstarred} 1`, `${markers.starred} 2`, `${markers.unstarred} 3`],
+        ]);
+        expect(idsFromKeyboard(old)).toEqual(idsFromKeyboard(sent));
+        expect(modeFromKeyboard(old)).toBe(view);
+      }
     }
   });
 
@@ -93,7 +98,7 @@ describe('buildDayMessage', () => {
     for (const b of msg.keyboard.flat()) expect(new TextEncoder().encode(b.data).length).toBeLessThanOrEqual(64);
   });
 
-  it('recovers the listed ids, in number order, from the message keyboard', () => {
+  it('recovers the listed ids, in message order, from the message keyboard', () => {
     const msg = buildDayMessage(day, items, new Set(), window);
     const telegramKeyboard = msg.keyboard.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
     expect(idsFromKeyboard(telegramKeyboard)).toEqual(msg.ids);
@@ -115,21 +120,50 @@ describe('buildDayMessage', () => {
     expect(msg.text).not.toContain(' – ');
   });
 
-  it('cuts items from the end with a footer when even short lines exceed the limit, keeping numbering consistent', () => {
+  it('cuts items from the end with a footer when even short lines exceed the limit, lines and buttons consistent', () => {
     const many = Array.from({ length: 120 }, (_, i) =>
       prog({ start: new Date(at('2026-12-08T15:00:00Z') + i * 4 * MIN).toISOString(), title: 'T'.repeat(60) }),
     );
     const msg = buildDayMessage(day, many, new Set(), window);
     expect(msg.text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
-    const numbers = msg.text
-      .split('\n')
-      .map((l) => /^(\d+)\. /.exec(l)?.[1])
-      .filter((n): n is string => n !== undefined)
-      .map(Number);
-    expect(numbers).toEqual(Array.from({ length: numbers.length }, (_, i) => i + 1));
-    expect(msg.ids).toHaveLength(numbers.length);
-    expect(idsFromKeyboard(toTelegram(msg.keyboard))).toHaveLength(numbers.length);
-    expect(msg.text).toContain(`… i još ${120 - numbers.length} `);
+    const lines = msg.text.split('\n').filter((l) => /^\d\d:\d\d · /.test(l));
+    expect(msg.ids).toEqual(many.slice(0, lines.length).map((p) => p.id));
+    expect(idsFromKeyboard(toTelegram(msg.keyboard))).toEqual(msg.ids);
+    expect(msg.text).toContain(`… i još ${120 - lines.length} `);
+  });
+
+  it('never has more than 100 buttons: items beyond the limit are cut with the footer', () => {
+    const many = Array.from({ length: 150 }, (_, i) =>
+      prog({ start: new Date(at('2026-12-08T15:00:00Z') + i * MIN).toISOString(), title: 'K', desc: '', categories: [] }),
+    );
+    for (const toggle of [true, false]) {
+      const msg = buildDayMessage(day, many, new Set(), window, { toggle, limit: 100_000 });
+      expect(msg.keyboard.flat()).toHaveLength(MAX_BUTTONS);
+      expect(msg.ids).toHaveLength(toggle ? MAX_BUTTONS - 1 : MAX_BUTTONS);
+      expect(msg.text).toContain(`… i još ${150 - msg.ids.length} `);
+    }
+    const fits = buildDayMessage(day, many.slice(0, MAX_BUTTONS - 1), new Set(), window, { limit: 100_000 });
+    expect(fits.keyboard.flat()).toHaveLength(MAX_BUTTONS);
+    expect(fits.text).not.toContain('… i još');
+  });
+});
+
+describe('starButtonLabel', () => {
+  it('is "<marker> HH:MM <title>" in Zagreb time', () => {
+    const p = prog({ start: '2026-12-08T18:05:00Z', title: 'Tajne starog Rima' });
+    expect(starButtonLabel(p, false)).toBe('☆ 19:05 Tajne starog Rima');
+    expect(starButtonLabel(p, true)).toBe('★ 19:05 Tajne starog Rima');
+  });
+
+  it('cuts long titles to BUTTON_TITLE_MAX_CHARS with "…" and leaves titles at the limit whole', () => {
+    expect(BUTTON_TITLE_MAX_CHARS).toBe(28);
+    const exact = 'a'.repeat(BUTTON_TITLE_MAX_CHARS);
+    expect(starButtonLabel(prog({ start: '2026-12-08T18:05:00Z', title: exact }), false)).toBe(`☆ 19:05 ${exact}`);
+    const long = prog({ start: '2026-12-08T18:05:00Z', title: 'Nacionalni parkovi iz zraka: Island i Norveška' });
+    const title = starButtonLabel(long, true).slice('★ 19:05 '.length);
+    expect(title.length).toBeLessThanOrEqual(BUTTON_TITLE_MAX_CHARS);
+    // truncate cuts at a word boundary: "zraka:" does not fit with the "…", so the cut falls before it.
+    expect(title).toBe('Nacionalni parkovi iz…');
   });
 });
 
@@ -160,7 +194,10 @@ describe('buildStarredList', () => {
     expect(text).toBe(
       `${STARRED_MARKER} Označene emisije:\n\n• uto 8. 12. 20:15 · HRT 2 · U tijeku (u tijeku)\n• sri 9. 12. 20:15 · HRT 2 · Sutra`,
     );
-    expect(text).not.toContain(OLD_UNSTARRED_MARKER);
+    for (const { starred, unstarred } of OLD_MARKER_PAIRS) {
+      expect(text).not.toContain(starred);
+      expect(text).not.toContain(unstarred);
+    }
   });
   it('explains when nothing is starred', () => {
     expect(buildStarredList([], now)).toBe(
@@ -170,16 +207,21 @@ describe('buildStarredList', () => {
   it('/start and the star toast use the new marker', () => {
     expect(TEXT.start).toContain(`Označi ${STARRED_MARKER} one koje želiš gledati.`);
     expect(TEXT.starAdded).toBe(`${STARRED_MARKER} Označeno`);
+    expect(STARRED_MARKER).toBe('★');
     for (const text of [TEXT.start, TEXT.starAdded]) {
-      expect(text).not.toContain(OLD_UNSTARRED_MARKER);
-      expect(text).not.toContain(OLD_STARRED_MARKER);
+      for (const { starred, unstarred } of OLD_MARKER_PAIRS) {
+        expect(text).not.toContain(starred);
+        expect(text).not.toContain(unstarred);
+      }
     }
   });
 });
 
 describe('quick buttons', () => {
   it('has three labels in order: week, today, starred', () => {
-    expect(QUICK_BUTTONS).toEqual(['📅 Tjedan', '📆 Danas', '🔔 Favoriti']);
+    expect(QUICK_BUTTONS).toEqual(['📅 Tjedan', '📆 Danas', '★ Favoriti']);
+    expect(QUICK_BUTTON_STARRED).toBe(`${STARRED_MARKER} Favoriti`);
+    expect(LEGACY_QUICK_BUTTON_STARRED).toBe('🔔 Favoriti');
     expect(QUICK_BUTTONS).toEqual([QUICK_BUTTON_WEEK, QUICK_BUTTON_TODAY, QUICK_BUTTON_STARRED]);
   });
   it('labels are distinct and none starts with "/" (a label must never look like a command)', () => {

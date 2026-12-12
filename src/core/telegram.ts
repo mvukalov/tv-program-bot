@@ -1,5 +1,5 @@
 import * as z from 'zod/mini';
-import { QUICK_BUTTON_STARRED, QUICK_BUTTON_TODAY, QUICK_BUTTON_WEEK } from './messages';
+import { LEGACY_QUICK_BUTTON_STARRED, QUICK_BUTTON_STARRED, QUICK_BUTTON_TODAY, QUICK_BUTTON_WEEK } from './messages';
 
 /**
  * Telegram webhook logic without a library: which updates the bot accepts, how they are routed, and which API
@@ -86,6 +86,8 @@ const QUICK_BUTTON_COMMANDS: ReadonlyArray<readonly [string, Command]> = [
   [QUICK_BUTTON_WEEK, 'digest'],
   [QUICK_BUTTON_TODAY, 'danas'],
   [QUICK_BUTTON_STARRED, 'tjedan'],
+  // Reply keyboards sent before the ★ markers still show "🔔 Favoriti" until the next /start.
+  [LEGACY_QUICK_BUTTON_STARRED, 'tjedan'],
 ];
 
 /** A tap on a reply-keyboard button arrives as text equal to its label; exact match after trim, else null. */

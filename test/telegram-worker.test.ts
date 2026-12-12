@@ -3,7 +3,14 @@
 /// <reference path="../src/worker/worker-configuration.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toProgrammeRow } from '../src/core/ingest';
-import { buildDayMessage, QUICK_BUTTONS, STARRED_MARKER, TEXT, UNSTARRED_MARKER } from '../src/core/messages';
+import {
+  buildDayMessage,
+  LEGACY_QUICK_BUTTON_STARRED,
+  QUICK_BUTTONS,
+  STARRED_MARKER,
+  TEXT,
+  UNSTARRED_MARKER,
+} from '../src/core/messages';
 import type { Programme } from '../src/core/types';
 import type { DigestConfig, TelegramEnv } from '../src/worker/env';
 import { upsertProgrammes } from '../src/worker/store';
@@ -16,7 +23,7 @@ import {
   type TelegramClient,
 } from '../src/worker/telegramApi';
 import { createTestD1 } from './d1Sqlite';
-import { at, OLD_STARRED_MARKER, OLD_UNSTARRED_MARKER, prog, withOldMarkers } from './helpers';
+import { asOldNumberedKeyboard, at, OLD_MARKER_PAIRS, prog } from './helpers';
 
 const TOKEN = '123456:FAKE-token-for-tests-only-not-real-xxxx';
 
@@ -30,7 +37,7 @@ describe('telegramClient (fake fetch)', () => {
   it('posts JSON to the method URL and resolves on ok: true', async () => {
     calls.length = 0;
     const api = telegramClient(TOKEN, replying(200, { ok: true, result: {} }));
-    const button = { text: `${UNSTARRED_MARKER} 1`, callback_data: 't:x' };
+    const button = { text: `${UNSTARRED_MARKER} 19:00 Prvi`, callback_data: 't:x' };
     await api.sendMessage(42, 'Bok', { inline_keyboard: [[button]] });
     await api.editMessageText(42, 7, 'Novo');
     await api.answerCallbackQuery('cq', TEXT.starAdded);
@@ -56,7 +63,7 @@ describe('telegramClient (fake fetch)', () => {
         chat_id: 42,
         text: 'Bok',
         reply_markup: {
-          keyboard: [[{ text: '📅 Tjedan' }, { text: '📆 Danas' }, { text: '🔔 Favoriti' }]],
+          keyboard: [[{ text: '📅 Tjedan' }, { text: '📆 Danas' }, { text: '★ Favoriti' }]],
           is_persistent: true,
           resize_keyboard: true,
         },
@@ -255,7 +262,8 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     expect(await handleTelegramWebhook(SECRET, update, { db: fakeDb(items, starred), env, config, api })).toBe(200);
     expect(answered).toEqual([TEXT.starAdded]);
     expect(edits).toHaveLength(1);
-    expect(edits[0]?.text).toContain(`${STARRED_MARKER} 1. 18:00 · HRT 2 · Prvi (Dokumentarni) – ${longDesc}`);
+    expect(edits[0]?.text).toContain(`\n${STARRED_MARKER} 18:00 · HRT 2 · Prvi (Dokumentarni) – ${longDesc}`);
+    expect(edits[0]?.keyboard[1]).toEqual([{ text: `${STARRED_MARKER} 18:00 Prvi`, callback_data: `t:${items[0]!.id}` }]);
     expect(edits[0]?.keyboard[0]).toEqual([{ text: '📄 Kraće', callback_data: 'x:short' }]);
   });
 
@@ -281,9 +289,9 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     expect(answered).toEqual([TEXT.viewFull, TEXT.viewShort]);
     expect(answered).toEqual(['Cijeli opisi', 'Kraće']);
     expect(edits[0]?.text).toContain(longDesc);
-    expect(edits[0]?.keyboard.flat().map((b) => b.text)).toEqual(['📄 Kraće', `${UNSTARRED_MARKER} 1`, `${STARRED_MARKER} 2`]);
+    expect(edits[0]?.keyboard.flat().map((b) => b.text)).toEqual(['📄 Kraće', `${UNSTARRED_MARKER} 18:00 Prvi`, `${STARRED_MARKER} 19:00 Drugi`]);
     expect(edits[1]?.text).not.toContain(longDesc);
-    expect(edits[1]?.keyboard.flat().map((b) => b.text)).toEqual(['📖 Cijeli opisi', `${UNSTARRED_MARKER} 1`, `${STARRED_MARKER} 2`]);
+    expect(edits[1]?.keyboard.flat().map((b) => b.text)).toEqual(['📖 Cijeli opisi', `${UNSTARRED_MARKER} 18:00 Prvi`, `${STARRED_MARKER} 19:00 Drugi`]);
     expect([...starred]).toEqual([items[1]!.id]);
   });
 
@@ -300,34 +308,46 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     expect(answered).toEqual([TEXT.starAdded, TEXT.viewFull]);
     for (const edit of edits) {
       expect(edit.text).toContain(longDesc);
-      expect(edit.keyboard.flat().map((b) => b.text)).toEqual(['📄 Kraće', `${STARRED_MARKER} 1`, `${UNSTARRED_MARKER} 2`]);
+      expect(edit.keyboard.flat().map((b) => b.text)).toEqual(['📄 Kraće', `${STARRED_MARKER} 18:00 Prvi`, `${UNSTARRED_MARKER} 19:00 Drugi`]);
     }
   });
 
-  it('old messages with ✅ / ⭐ buttons: star and view taps work and redraw with 🔔 / 🔕', async () => {
-    const starred = new Set([items[1]!.id]);
-    const { api, edits, answered } = recordingApi();
-    const deps = { db: fakeDb(items, starred), env, config, api };
-    const old = (view: 'short' | 'full') => withOldMarkers(sentKeyboard(view, starred));
-    expect(old('full').flat().map((b) => b.text)).toEqual(['📄 Kraće', `${OLD_UNSTARRED_MARKER} 1`, `${OLD_STARRED_MARKER} 2`]);
+  for (const markers of OLD_MARKER_PAIRS) {
+    it(`old numbered messages with ${markers.starred} / ${markers.unstarred} buttons: taps work and redraw with one ★ / ☆ button each`, async () => {
+      const starred = new Set([items[1]!.id]);
+      const { api, edits, answered } = recordingApi();
+      const deps = { db: fakeDb(items, starred), env, config, api };
+      const old = (view: 'short' | 'full') => asOldNumberedKeyboard(sentKeyboard(view, starred), markers);
+      expect(old('full').map((r) => r.map((b) => b.text))).toEqual([
+        ['📄 Kraće'],
+        [`${markers.unstarred} 1`, `${markers.starred} 2`],
+      ]);
 
-    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, old('full')), deps); // star 1
-    await handleTelegramWebhook(SECRET, tap(`t:${items[1]!.id}`, old('short')), deps); // unstar 2
-    await handleTelegramWebhook(SECRET, tap('x:full', old('short')), deps);
-    expect(answered).toEqual([TEXT.starAdded, TEXT.starRemoved, TEXT.viewFull]);
-    expect([...starred]).toEqual([items[0]!.id]);
-    expect(edits.map((e) => e.keyboard.flat().map((b) => b.text))).toEqual([
-      ['📄 Kraće', `${STARRED_MARKER} 1`, `${STARRED_MARKER} 2`],
-      ['📖 Cijeli opisi', `${STARRED_MARKER} 1`, `${UNSTARRED_MARKER} 2`],
-      ['📄 Kraće', `${STARRED_MARKER} 1`, `${UNSTARRED_MARKER} 2`],
-    ]);
-    expect(edits[0]?.text).toContain(longDesc);
-    expect(edits[1]?.text).not.toContain(longDesc);
-    for (const edit of edits) {
-      expect(edit.text).toContain(`${STARRED_MARKER} 1. `);
-      expect(edit.text).not.toContain(OLD_STARRED_MARKER);
-    }
-  });
+      await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, old('full')), deps); // star Prvi
+      await handleTelegramWebhook(SECRET, tap(`t:${items[1]!.id}`, old('short')), deps); // unstar Drugi
+      await handleTelegramWebhook(SECRET, tap('x:full', old('short')), deps);
+      expect(answered).toEqual([TEXT.starAdded, TEXT.starRemoved, TEXT.viewFull]);
+      expect([...starred]).toEqual([items[0]!.id]);
+      expect(edits.map((e) => e.keyboard.map((r) => r.map((b) => b.text)))).toEqual([
+        [['📄 Kraće'], [`${STARRED_MARKER} 18:00 Prvi`], [`${STARRED_MARKER} 19:00 Drugi`]],
+        [['📖 Cijeli opisi'], [`${STARRED_MARKER} 18:00 Prvi`], [`${UNSTARRED_MARKER} 19:00 Drugi`]],
+        [['📄 Kraće'], [`${STARRED_MARKER} 18:00 Prvi`], [`${UNSTARRED_MARKER} 19:00 Drugi`]],
+      ]);
+      expect(edits.map((e) => e.keyboard.flat().map((b) => b.callback_data))).toEqual([
+        ['x:short', `t:${items[0]!.id}`, `t:${items[1]!.id}`],
+        ['x:full', `t:${items[0]!.id}`, `t:${items[1]!.id}`],
+        ['x:short', `t:${items[0]!.id}`, `t:${items[1]!.id}`],
+      ]);
+      expect(edits[0]?.text).toContain(longDesc);
+      expect(edits[1]?.text).not.toContain(longDesc);
+      for (const edit of edits) {
+        expect(edit.text).toContain(`\n${STARRED_MARKER} 18:00 · HRT 2 · Prvi`);
+        expect(edit.text).not.toMatch(/^(?:\S+ )?\d+\. /m);
+        expect(edit.text).not.toContain(markers.starred);
+        expect(edit.text).not.toContain(markers.unstarred);
+      }
+    });
+  }
 
   it('the view toggle swallows only "message is not modified" and always answers', async () => {
     const starred = new Set<string>();
@@ -411,7 +431,9 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
   for (const [label, command, shows] of [
     ['📅 Tjedan', '/digest', 'Četvrtak'],
     ['📆 Danas', '/danas', 'Prvi'],
-    ['🔔 Favoriti', '/tjedan', 'Četvrtak'],
+    ['★ Favoriti', '/tjedan', 'Četvrtak'],
+    // The label on reply keyboards sent before the ★ markers (alias until the next /start).
+    [LEGACY_QUICK_BUTTON_STARRED, '/tjedan', 'Četvrtak'],
   ] as const) {
     it(`"${label}" sends exactly what ${command} sends`, async () => {
       const viaCommand = await run(command);
