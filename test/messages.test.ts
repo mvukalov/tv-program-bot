@@ -203,7 +203,7 @@ describe('buildStarredList', () => {
   });
   it('/start and the star toast use the new marker', () => {
     expect(TEXT.start).toContain(`Označi ${STARRED_MARKER} one koje želiš gledati.`);
-    expect(TEXT.starAdded).toBe(`${STARRED_MARKER} Označeno`);
+    expect(TEXT.starAdded).toBe(`${STARRED_MARKER} Spremljeno`);
     expect(STARRED_MARKER).toBe('⭐');
     for (const text of [TEXT.start, TEXT.starAdded]) {
       for (const marker of RETIRED_MARKERS) expect(text).not.toContain(marker);

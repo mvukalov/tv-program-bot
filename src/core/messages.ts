@@ -80,7 +80,8 @@ export function parseViewCallback(data: string): DayView | null {
   }
 }
 
-const callbackDataOf = (b: object): string =>
+/** callback_data of a button Telegram sent back, or '' when it has none. */
+export const callbackDataOf = (b: object): string =>
   'callback_data' in b && typeof b.callback_data === 'string' ? b.callback_data : '';
 
 /**
@@ -168,7 +169,8 @@ function toggleRow(view: DayView): KeyboardButton[] {
 }
 
 /**
- * One digest message for one day. Short view: descriptions cut to DESC_MAX_CHARS. Full view: whole descriptions; if
+ * One list message for one day. The Worker no longer sends it (see cards.ts) and only redraws old ones with it; the
+ * Node prototype still sends it. Short view: descriptions cut to DESC_MAX_CHARS. Full view: whole descriptions; if
  * the text would exceed the limit, all descriptions are first cut evenly to one computed budget. Last resort for
  * both views: descriptions are dropped, then items are cut from the end and a footer says how many. Items beyond
  * MAX_BUTTONS (toggle row included) are cut the same way, so the keyboard never exceeds Telegram's button limit.
@@ -292,7 +294,7 @@ export const TEXT = {
   unknown: 'Ne razumijem. Naredbe: /danas, /tjedan, /digest, /start.',
   weekend: 'Danas je vikend, bot prati samo radne dane.',
   staleData: 'Raspored nije svježe učitan, pa pregled može biti nepotpun. Provjeri dnevni ingest u GitHub Actions.',
-  starAdded: `${STARRED_MARKER} Označeno`,
+  starAdded: `${STARRED_MARKER} Spremljeno`,
   starRemoved: 'Uklonjeno',
   programmeMissing: 'Taj termin više ne postoji',
   programmeStarted: 'Već je počelo',

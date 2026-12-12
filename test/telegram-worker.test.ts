@@ -3,6 +3,7 @@
 /// <reference path="../src/worker/worker-configuration.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toProgrammeRow } from '../src/core/ingest';
+import { buildCard } from '../src/core/cards';
 import {
   buildDayMessage,
   LEGACY_QUICK_BUTTONS_STARRED,
@@ -52,6 +53,17 @@ describe('telegramClient (fake fetch)', () => {
       { callback_query_id: 'cq', text: TEXT.starAdded },
     ]);
     expect(calls.every((c) => c.init.method === 'POST')).toBe(true);
+  });
+
+  it('sets disable_notification only for silent messages', async () => {
+    calls.length = 0;
+    const api = telegramClient(TOKEN, replying(200, { ok: true, result: {} }));
+    await api.sendMessage(42, 'Kartica', undefined, true);
+    await api.sendMessage(42, 'Naslov', undefined, false);
+    expect(calls.map((c) => JSON.parse(String(c.init.body)))).toEqual([
+      { chat_id: 42, text: 'Kartica', disable_notification: true },
+      { chat_id: 42, text: 'Naslov' },
+    ]);
   });
 
   it('sends the quick reply keyboard as reply_markup', async () => {
@@ -348,6 +360,70 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     });
   }
 
+  const cardKeyboard = (p: Programme, isStarred: boolean) => toInlineKeyboard(buildCard(p, isStarred).keyboard).inline_keyboard;
+
+  it('a tap on a card edits only that card: prefix and button, both ways, with a toast', async () => {
+    const starred = new Set<string>();
+    const { api, edits, answered } = recordingApi();
+    const deps = { db: fakeDb(items, starred), env, config, api };
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, cardKeyboard(items[0]!, false)), deps);
+    expect([...starred]).toEqual([items[0]!.id]);
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, cardKeyboard(items[0]!, true)), deps);
+    expect([...starred]).toEqual([]);
+    expect(answered).toEqual(['⭐ Spremljeno', 'Uklonjeno']);
+    expect(edits).toEqual([
+      {
+        text: `⭐ 18:00 · HRT 2 · Prvi (Dokumentarni)\n${longDesc}`,
+        keyboard: [[{ text: '⭐ Spremljeno · ukloni', callback_data: `t:${items[0]!.id}` }]],
+      },
+      {
+        text: `18:00 · HRT 2 · Prvi (Dokumentarni)\n${longDesc}`,
+        keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `t:${items[0]!.id}` }]],
+      },
+    ]);
+  });
+
+  it('a tap on a card whose programme is gone answers with the existing toast and edits nothing', async () => {
+    const { api, edits, answered } = recordingApi();
+    const deps = { db: fakeDb([], new Set()), env, config, api };
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, cardKeyboard(items[0]!, false)), deps);
+    expect(answered).toEqual(['Taj termin više ne postoji']);
+    expect(edits).toEqual([]);
+  });
+
+  it('PR #8 (★) and PR #9 (⭐) lists, also with one programme, stay lists after star and view taps', async () => {
+    for (const marker of ['★', '⭐']) {
+      for (const listed of [items, items.slice(0, 1)]) {
+        const starred = new Set([items[0]!.id]);
+        const { api, edits } = recordingApi();
+        const deps = { db: fakeDb(items, starred), env, config, api };
+        const keyboard = toInlineKeyboard(
+          buildDayMessage('2026-12-08', listed, starred, config.window).keyboard,
+        ).inline_keyboard.map((r) => r.map((b) => ({ ...b, text: b.text.replace(STARRED_MARKER, marker) })));
+        expect(keyboard[1]?.[0]?.text).toBe(`${marker} 18:00 Prvi`);
+        await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, keyboard), deps);
+        await handleTelegramWebhook(SECRET, tap('x:full', keyboard), deps);
+        expect(edits).toHaveLength(2);
+        for (const edit of edits) {
+          expect(edit.text).toContain('📺 Utorak, 8. 12. · dokumentarci 16–24 h');
+          expect(edit.keyboard).toHaveLength(listed.length + 1);
+        }
+      }
+    }
+  });
+
+  it('old lists without a toggle row stay lists; with a single programme they become a card (accepted)', async () => {
+    const plain = (listed: readonly Programme[]) =>
+      toInlineKeyboard(buildDayMessage('2026-12-08', listed, new Set(), config.window, { toggle: false }).keyboard)
+        .inline_keyboard;
+    const { api, edits } = recordingApi();
+    const deps = { db: fakeDb(items, new Set()), env, config, api };
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, plain(items)), deps);
+    await handleTelegramWebhook(SECRET, tap(`t:${items[1]!.id}`, plain(items.slice(1))), deps);
+    expect(edits[0]?.text).toContain('dokumentarci 16–24 h');
+    expect(edits[1]?.text).toBe(`⭐ 19:00 · HRT 2 · Drugi (Dokumentarni)\n${longDesc}`);
+  });
+
   it('the view toggle swallows only "message is not modified" and always answers', async () => {
     const starred = new Set<string>();
     const answered: (string | undefined)[] = [];
@@ -413,10 +489,10 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
       [...today, later].map((p) => toProgrammeRow({ programme: p, kind: 'documentary' }, at('2026-12-08T06:00:00Z'))),
     );
     t.sqlite.prepare('INSERT INTO starred (programme_id, created_at) VALUES (?, ?)').run(later.id, '2026-12-08T06:00:00.000Z');
-    const sent: { text: string; markup: unknown }[] = [];
+    const sent: { text: string; markup: unknown; silent: boolean }[] = [];
     const api: TelegramClient = {
-      sendMessage: async (_chat, msg, markup) => {
-        sent.push({ text: msg, markup });
+      sendMessage: async (_chat, msg, markup, silent = false) => {
+        sent.push({ text: msg, markup, silent });
       },
       editMessageText: async () => {},
       answerCallbackQuery: async () => {},
@@ -425,6 +501,23 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
     expect(await handleTelegramWebhook(SECRET, body, { db: t.db, env, config, api })).toBe(200);
     return sent;
   }
+
+  it('/danas sends a heading with sound and silent cards in start order, no toggle row', async () => {
+    const sent = await run('/danas');
+    expect(sent).toEqual([
+      { text: '📺 Utorak, 8. 12. · 2 dokumentarca', markup: undefined, silent: false },
+      ...today.map((p) => ({
+        text: buildCard(p, false).text,
+        markup: { inline_keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `t:${p.id}` }]] },
+        silent: true,
+      })),
+    ]);
+  });
+
+  it('/danas on a day without programmes sends one line', async () => {
+    vi.setSystemTime(at('2026-12-09T12:00:00Z'));
+    expect(await run('/danas')).toEqual([{ text: 'Nema dokumentaraca.', markup: undefined, silent: false }]);
+  });
 
   // Each command's output names a seeded programme, so an empty or wrong answer cannot pass.
   for (const [label, command, shows] of [

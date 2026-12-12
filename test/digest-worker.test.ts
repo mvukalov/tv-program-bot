@@ -2,12 +2,16 @@
 // oxlint-disable-next-line typescript/triple-slash-reference
 /// <reference path="../src/worker/worker-configuration.d.ts" />
 import { describe, expect, it } from 'vitest';
+import { buildCard, MAX_MESSAGES_COMMAND, MAX_MESSAGES_CRON } from '../src/core/cards';
 import { toProgrammeRow } from '../src/core/ingest';
-import { DESC_MAX_CHARS } from '../src/core/messages';
+import { TEXT } from '../src/core/messages';
+import type { Programme } from '../src/core/types';
 import { runDigest } from '../src/worker/digest';
 import type { DigestConfig } from '../src/worker/env';
-import type { InlineKeyboardMarkup, ReplyKeyboardMarkup, TelegramClient } from '../src/worker/telegramApi';
-import { at, prog } from './helpers';
+import { addStar, META_LAST_INGEST_AT, metaKeysWithPrefix, setMeta, upsertProgrammes } from '../src/worker/store';
+import type { TelegramClient } from '../src/worker/telegramApi';
+import { createTestD1 } from './d1Sqlite';
+import { at, MIN, prog } from './helpers';
 
 const config: DigestConfig = {
   channels: ['HRT 1', 'HRT 2', 'HRT 3'],
@@ -20,53 +24,131 @@ const config: DigestConfig = {
 };
 // Sunday 13 Dec 2026, 19:05 in Zagreb (CET, UTC+1): digest hour.
 const now = at('2026-12-13T18:05:00Z');
-const longDesc = 'Dugi opis emisije o prirodi i ljudima. '.repeat(10).trim();
-const monday = prog({ start: '2026-12-14T18:00:00Z', title: 'Ponedjeljak', desc: longDesc });
+const HOUR = 60 * MIN;
+const KEYS = ['14', '15', '16', '17', '18'].map((d) => `digest:2026-12-14:2026-12-${d}`);
 
-/** Just the statements runDigest runs: meta reads and writes, the week's programmes, starred ids. */
-function fakeDb(): D1Database {
-  const meta = new Map([['last_ingest_at', new Date(now - 3_600_000).toISOString()]]);
-  const rows = [toProgrammeRow({ programme: monday, kind: 'documentary' }, now)];
-  const prepare = (sql: string) => ({
-    bind: (...args: unknown[]) => ({
-      first: async () => (sql.startsWith('SELECT value FROM meta') ? { value: meta.get(String(args[0])) ?? null } : null),
-      all: async () => {
-        if (sql.includes('FROM programmes')) return { results: rows };
-        if (sql.includes('FROM starred') || sql.includes('FROM meta')) return { results: [] };
-        throw new Error(`unexpected query ${sql}`);
-      },
-      run: async () => {
-        if (!sql.startsWith('INSERT INTO meta')) throw new Error(`unexpected statement ${sql}`);
-        meta.set(String(args[0]), String(args[1]));
-        return {};
-      },
-    }),
-  });
-  return { prepare } as unknown as D1Database;
+/** n programmes on one December day, 5 minutes apart from 16:00 Zagreb. */
+const onDay = (day: number, n: number): Programme[] =>
+  Array.from({ length: n }, (_, i) =>
+    prog({ start: new Date(at(`2026-12-${day}T15:00:00Z`) + i * 5 * MIN).toISOString(), title: `D${day}-${i + 1}` }),
+  );
+
+interface Sent {
+  text: string;
+  markup: unknown;
+  silent: boolean;
 }
 
-describe('runDigest view', () => {
+/** SQLite D1 with the programmes and a fresh ingest, plus an API that can fail at the n-th message (1-based). */
+async function setup(programmes: readonly Programme[], ingestAt = now - HOUR) {
+  const { db } = createTestD1();
+  await upsertProgrammes(db, programmes.map((p) => toProgrammeRow({ programme: p, kind: 'documentary' }, now - HOUR)));
+  await setMeta(db, META_LAST_INGEST_AT, new Date(ingestAt).toISOString());
+  const sent: Sent[] = [];
+  const state = { failAt: 0 };
+  const api: TelegramClient = {
+    sendMessage: async (_chat, text, markup, silent = false) => {
+      if (state.failAt === sent.length + 1) throw new Error('429');
+      sent.push({ text, markup, silent });
+    },
+    editMessageText: async () => {},
+    answerCallbackQuery: async () => {},
+  };
+  const marked = async () => [...(await metaKeysWithPrefix(db, 'digest:2026-12-14:'))].sort();
+  return { db, api, sent, state, marked };
+}
+
+describe('runDigest cards', () => {
   for (const mode of ['cron', 'force'] as const) {
-    it(`${mode}: day messages go out in the short view with the "📖 Cijeli opisi" toggle`, async () => {
-      const sent: { text: string; markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | undefined }[] = [];
-      const api: TelegramClient = {
-        sendMessage: async (_chat, text, markup) => {
-          sent.push({ text, markup });
-        },
-        editMessageText: async () => {},
-        answerCallbackQuery: async () => {},
-      };
-      const run = await runDigest(api, fakeDb(), config, 42, now, mode);
-      expect(run.sent).toBe(5);
-      const withItems = sent.filter((m) => m.text.includes('Ponedjeljak'));
-      expect(withItems).toHaveLength(1);
-      const msg = withItems[0]!;
-      expect(msg.markup && 'inline_keyboard' in msg.markup ? msg.markup.inline_keyboard[0] : undefined).toEqual([{ text: '📖 Cijeli opisi', callback_data: 'x:full' }]);
-      const desc = msg.text.split(' – ')[1] ?? '';
-      expect(desc.length).toBeLessThanOrEqual(DESC_MAX_CHARS);
-      expect(desc.endsWith('…')).toBe(true);
-      // Empty days: one line, no keyboard, no toggle.
-      expect(sent.filter((m) => m !== msg).every((m) => m.markup === undefined)).toBe(true);
+    it(`${mode}: each day is a heading and silent cards; an empty day is one line with its name`, async () => {
+      const monday = onDay(14, 2);
+      const t = await setup(monday);
+      await addStar(t.db, monday[1]!.id, now);
+      const run = await runDigest(t.api, t.db, config, 42, now, mode);
+      expect(run).toEqual({ sent: 5, cards: 2, skipped: 0, heldBack: 0, warned: false });
+      expect(t.sent.map((m) => m.text)).toEqual([
+        '📺 Ponedjeljak, 14. 12. · 2 dokumentarca',
+        buildCard(monday[0]!, false).text,
+        buildCard(monday[1]!, true).text,
+        '📺 Utorak, 15. 12. · Nema dokumentaraca.',
+        '📺 Srijeda, 16. 12. · Nema dokumentaraca.',
+        '📺 Četvrtak, 17. 12. · Nema dokumentaraca.',
+        '📺 Petak, 18. 12. · Nema dokumentaraca.',
+      ]);
+      expect(t.sent.map((m) => m.silent)).toEqual([false, true, true, false, false, false, false]);
+      expect(t.sent[1]?.markup).toEqual({
+        inline_keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `t:${monday[0]!.id}` }]],
+      });
+      expect(t.sent[2]?.markup).toEqual({
+        inline_keyboard: [[{ text: '⭐ Spremljeno · ukloni', callback_data: `t:${monday[1]!.id}` }]],
+      });
+      expect(await t.marked()).toEqual(mode === 'cron' ? KEYS : []);
     });
   }
+
+  for (const [mode, cap] of [['cron', MAX_MESSAGES_CRON], ['force', MAX_MESSAGES_COMMAND]] as const) {
+    it(`${mode}: at most ${cap} messages, the last one says how many programmes were skipped`, async () => {
+      const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)));
+      const run = await runDigest(t.api, t.db, config, 42, now, mode);
+      expect(t.sent).toHaveLength(cap);
+      expect(run).toMatchObject({ sent: 5, cards: cap - 6, skipped: 50 - (cap - 6) });
+      expect(t.sent.at(-1)?.text).toMatch(new RegExp(`^Još ${run.skipped} emisij.*/danas`));
+      expect(t.sent.filter((m) => m.text.startsWith('📺'))).toHaveLength(5);
+      // The cut is final: every day is marked, so the next hour sends nothing.
+      if (mode === 'cron') {
+        expect(await t.marked()).toEqual(KEYS);
+        expect((await runDigest(t.api, t.db, config, 42, now + HOUR, 'cron')).sent).toBe(0);
+        expect(t.sent).toHaveLength(cap);
+      }
+    });
+  }
+
+  it('the data warning counts towards the cap', async () => {
+    const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)), now - 48 * HOUR);
+    const run = await runDigest(t.api, t.db, config, 42, now, 'cron');
+    expect(run.warned).toBe(true);
+    expect(t.sent[0]?.text).toBe(TEXT.staleData);
+    expect(t.sent).toHaveLength(MAX_MESSAGES_CRON);
+  });
+
+  it('worst case (messages and D1 queries together) stays at or below the 50 subrequests of Workers Free', async () => {
+    // Interim: the send queue (Phase 2) removes the cap.
+    const FREE_SUBREQUESTS = 50;
+    for (const mode of ['cron', 'force'] as const) {
+      const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)), now - 48 * HOUR);
+      let queries = 0;
+      const counting = {
+        prepare: (sql: string) => {
+          queries++;
+          return t.db.prepare(sql);
+        },
+      } as unknown as D1Database;
+      await runDigest(t.api, counting, config, 42, now, mode);
+      expect(queries).toBe(mode === 'cron' ? 10 : 3);
+      expect(t.sent.length + queries).toBeLessThanOrEqual(FREE_SUBREQUESTS);
+    }
+  });
+
+  it('interrupted in the middle of a day: that day is not marked and the next run sends it whole', async () => {
+    const t = await setup([...onDay(14, 2), ...onDay(15, 3), ...onDay(16, 1)]);
+    t.state.failAt = 6; // Monday: 3 messages; Tuesday: heading, first card, then the failure.
+    await expect(runDigest(t.api, t.db, config, 42, now, 'cron')).rejects.toThrow('429');
+    expect(t.sent).toHaveLength(5);
+    expect(await t.marked()).toEqual(KEYS.slice(0, 1));
+
+    t.state.failAt = 0;
+    t.sent.length = 0;
+    const run = await runDigest(t.api, t.db, config, 42, now + HOUR, 'cron');
+    expect(run).toMatchObject({ sent: 4, cards: 4 });
+    expect(t.sent[0]?.text).toBe('📺 Utorak, 15. 12. · 3 dokumentarca');
+    expect(t.sent.some((m) => m.text.includes('D14-'))).toBe(false);
+    expect(await t.marked()).toEqual(KEYS);
+  });
+
+  it('a failed skipped line leaves the last day unmarked', async () => {
+    const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)));
+    t.state.failAt = MAX_MESSAGES_CRON;
+    await expect(runDigest(t.api, t.db, config, 42, now, 'cron')).rejects.toThrow('429');
+    expect(await t.marked()).toEqual(KEYS.slice(0, 4));
+  });
 });
