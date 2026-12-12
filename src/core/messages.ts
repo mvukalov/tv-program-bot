@@ -10,6 +10,12 @@ export const BUTTONS_PER_ROW = 5;
 export const STARRED_MARKER = '🔔';
 /** Marker of an unstarred programme: star button only, no prefix in the text line. */
 export const UNSTARRED_MARKER = '🔕';
+/** Persistent reply keyboard (sent with /start): a tap arrives as a text message equal to the label. */
+export const QUICK_BUTTON_WEEK = '📅 Tjedan';
+export const QUICK_BUTTON_TODAY = '📆 Danas';
+export const QUICK_BUTTON_STARRED = `${STARRED_MARKER} Favoriti`;
+/** One row, in this order. */
+export const QUICK_BUTTONS = [QUICK_BUTTON_WEEK, QUICK_BUTTON_TODAY, QUICK_BUTTON_STARRED] as const;
 
 export interface KeyboardButton {
   text: string;
@@ -274,7 +280,8 @@ export const TEXT = {
     `Označi ${STARRED_MARKER} one koje želiš gledati.\n\n` +
     '/danas – današnji dokumentarci koji tek dolaze\n' +
     '/tjedan – tvoje označene emisije koje tek dolaze\n' +
-    '/digest – pregled za sljedećih 5 radnih dana, odmah',
+    '/digest – pregled za sljedećih 5 radnih dana, odmah\n\n' +
+    'Ili koristi gumbe ispod polja za poruku.',
   unknown: 'Ne razumijem. Naredbe: /danas, /tjedan, /digest, /start.',
   weekend: 'Danas je vikend, bot prati samo radne dane.',
   staleData: 'Raspored nije svježe učitan, pa pregled može biti nepotpun. Provjeri dnevni ingest u GitHub Actions.',

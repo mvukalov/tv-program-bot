@@ -3,10 +3,12 @@ import {
   isMessageNotModified,
   isOwner,
   parseCommand,
+  quickButtonCommand,
   routeUpdate,
   secretTokenMatches,
   TelegramUpdateSchema,
 } from '../src/core/telegram';
+import { QUICK_BUTTON_STARRED, QUICK_BUTTON_TODAY, QUICK_BUTTON_WEEK } from '../src/core/messages';
 import { OLD_UNSTARRED_MARKER } from './helpers';
 
 const OWNER = 123456789;
@@ -67,6 +69,21 @@ describe('parseCommand', () => {
   });
 });
 
+describe('quickButtonCommand', () => {
+  it('maps each label to its command, also with surrounding whitespace', () => {
+    expect(quickButtonCommand(QUICK_BUTTON_WEEK)).toBe('digest');
+    expect(quickButtonCommand(QUICK_BUTTON_TODAY)).toBe('danas');
+    expect(quickButtonCommand(QUICK_BUTTON_STARRED)).toBe('tjedan');
+    expect(quickButtonCommand(`  ${QUICK_BUTTON_TODAY}\n`)).toBe('danas');
+  });
+
+  it('rejects near-miss labels and other text', () => {
+    for (const text of ['📅 tjedan', '📆 DANAS', 'Tjedan', 'Danas', 'Favoriti', '🔔Favoriti', '🔕 Favoriti', '', 'bok', '/danas']) {
+      expect(quickButtonCommand(text)).toBeNull();
+    }
+  });
+});
+
 describe('TelegramUpdateSchema and routeUpdate', () => {
   const ownerChat = { id: OWNER, type: 'private', first_name: 'M' };
   const parse = (u: unknown) => TelegramUpdateSchema.parse(u);
@@ -85,6 +102,17 @@ describe('TelegramUpdateSchema and routeUpdate', () => {
     const sticker = parse({ update_id: 3, message: { message_id: 12, chat: ownerChat, from: { id: OWNER }, sticker: {} } });
     expect(routeUpdate(text, OWNER)).toEqual({ kind: 'unknown', chatId: OWNER });
     expect(routeUpdate(sticker, OWNER)).toEqual({ kind: 'unknown', chatId: OWNER });
+  });
+
+  it('routes an owner quick button tap like its command; a near miss gets the hint', () => {
+    const tap = (text: string, chatId = OWNER, fromId = OWNER) =>
+      routeUpdate(parse({ update_id: 7, message: { message_id: 13, chat: { id: chatId }, from: { id: fromId }, text } }), OWNER);
+    expect(tap(QUICK_BUTTON_WEEK)).toEqual({ kind: 'command', command: 'digest', chatId: OWNER });
+    expect(tap(QUICK_BUTTON_TODAY)).toEqual({ kind: 'command', command: 'danas', chatId: OWNER });
+    expect(tap(QUICK_BUTTON_STARRED)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
+    expect(tap('Danas')).toEqual({ kind: 'unknown', chatId: OWNER });
+    expect(tap(QUICK_BUTTON_TODAY, 987, 987)).toEqual({ kind: 'ignore' });
+    expect(tap(QUICK_BUTTON_TODAY, -100, OWNER)).toEqual({ kind: 'ignore' });
   });
 
   it('ignores strangers, groups and update types the bot does not use', () => {

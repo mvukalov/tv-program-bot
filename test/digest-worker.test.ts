@@ -6,7 +6,7 @@ import { toProgrammeRow } from '../src/core/ingest';
 import { DESC_MAX_CHARS } from '../src/core/messages';
 import { runDigest } from '../src/worker/digest';
 import type { DigestConfig } from '../src/worker/env';
-import type { InlineKeyboardMarkup, TelegramClient } from '../src/worker/telegramApi';
+import type { InlineKeyboardMarkup, ReplyKeyboardMarkup, TelegramClient } from '../src/worker/telegramApi';
 import { at, prog } from './helpers';
 
 const config: DigestConfig = {
@@ -48,7 +48,7 @@ function fakeDb(): D1Database {
 describe('runDigest view', () => {
   for (const mode of ['cron', 'force'] as const) {
     it(`${mode}: day messages go out in the short view with the "📖 Cijeli opisi" toggle`, async () => {
-      const sent: { text: string; markup: InlineKeyboardMarkup | undefined }[] = [];
+      const sent: { text: string; markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | undefined }[] = [];
       const api: TelegramClient = {
         sendMessage: async (_chat, text, markup) => {
           sent.push({ text, markup });
@@ -61,7 +61,7 @@ describe('runDigest view', () => {
       const withItems = sent.filter((m) => m.text.includes('Ponedjeljak'));
       expect(withItems).toHaveLength(1);
       const msg = withItems[0]!;
-      expect(msg.markup?.inline_keyboard[0]).toEqual([{ text: '📖 Cijeli opisi', callback_data: 'x:full' }]);
+      expect(msg.markup && 'inline_keyboard' in msg.markup ? msg.markup.inline_keyboard[0] : undefined).toEqual([{ text: '📖 Cijeli opisi', callback_data: 'x:full' }]);
       const desc = msg.text.split(' – ')[1] ?? '';
       expect(desc.length).toBeLessThanOrEqual(DESC_MAX_CHARS);
       expect(desc.endsWith('…')).toBe(true);

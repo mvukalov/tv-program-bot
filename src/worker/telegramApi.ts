@@ -1,5 +1,5 @@
 import * as z from 'zod/mini';
-import type { KeyboardButton } from '../core/messages';
+import { QUICK_BUTTONS, type KeyboardButton } from '../core/messages';
 
 /**
  * Minimal Telegram Bot API client over fetch: the three methods the Worker uses. Replaces grammY in the Worker
@@ -13,6 +13,20 @@ export interface InlineKeyboardMarkup {
 
 export const toInlineKeyboard = (rows: readonly KeyboardButton[][]): InlineKeyboardMarkup => ({
   inline_keyboard: rows.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))),
+});
+
+/** Persistent keyboard under the message field. Only sendMessage carries it; edits keep inline keyboards. */
+export interface ReplyKeyboardMarkup {
+  keyboard: { text: string }[][];
+  is_persistent: boolean;
+  resize_keyboard: boolean;
+}
+
+/** The quick buttons in one row, sent with the /start reply. Telegram keeps it in the chat once sent. */
+export const quickReplyKeyboard = (): ReplyKeyboardMarkup => ({
+  keyboard: [QUICK_BUTTONS.map((text) => ({ text }))],
+  is_persistent: true,
+  resize_keyboard: true,
 });
 
 /** A Telegram API call that Telegram answered with ok: false. Carries the method, code and description only. */
@@ -34,7 +48,7 @@ const ResponseSchema = z.object({
 });
 
 export interface TelegramClient {
-  sendMessage(chatId: number, text: string, replyMarkup?: InlineKeyboardMarkup): Promise<void>;
+  sendMessage(chatId: number, text: string, replyMarkup?: InlineKeyboardMarkup | ReplyKeyboardMarkup): Promise<void>;
   editMessageText(chatId: number, messageId: number, text: string, replyMarkup?: InlineKeyboardMarkup): Promise<void>;
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void>;
 }

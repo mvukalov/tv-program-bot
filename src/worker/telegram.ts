@@ -24,7 +24,7 @@ import { dayKeyOf, isoWeekday } from '../core/time';
 import { runDigest, sendDayMessage } from './digest';
 import type { DigestConfig, TelegramEnv } from './env';
 import { addStar, programmesByIds, programmesInRange, removeStar, starredAmong, starredNotEnded } from './store';
-import { TelegramApiError, toInlineKeyboard, type TelegramClient } from './telegramApi';
+import { quickReplyKeyboard, TelegramApiError, toInlineKeyboard, type TelegramClient } from './telegramApi';
 
 export interface TelegramDeps {
   db: D1Database;
@@ -89,7 +89,7 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
   switch (command) {
     case 'start':
       console.log('telegram: /start');
-      await api.sendMessage(chatId, TEXT.start);
+      await api.sendMessage(chatId, TEXT.start, quickReplyKeyboard());
       return;
     case 'danas': {
       if (!config.weekdays.includes(isoWeekday(dayKeyOf(now)))) {
