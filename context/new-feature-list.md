@@ -17,7 +17,7 @@ Ideas that are not in the v1 scope. Nothing here is planned until it moves into 
 
 ## Planned fixes
 
-- **Marker wording follow-up** (Martin, Dec 2026): `TEXT.start` says "Označi ★" while the button to tap shows ☆. Small
+- **Marker wording follow-up** (Martin, Dec 2026): `TEXT.start` says "Označi ⭐" while the button to tap shows ☆. Small
   wording fix, if wanted.
 - **Ingest retry** (Martin, Dec 2026): in `scripts/ingest.ts`, retry a pair's POST once on a 5xx or Cloudflare error
   1102 (Worker exceeded its resource limits) before giving up. Safe because the upsert is idempotent.

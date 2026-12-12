@@ -8,7 +8,7 @@ import {
   formatOffset,
   formatReminder,
   idsFromKeyboard,
-  LEGACY_QUICK_BUTTON_STARRED,
+  LEGACY_QUICK_BUTTONS_STARRED,
   MAX_BUTTONS,
   modeFromKeyboard,
   parseStarCallback,
@@ -23,7 +23,7 @@ import {
   truncate,
   UNSTARRED_MARKER,
 } from '../src/core/messages';
-import { asOldNumberedKeyboard, at, MIN, OLD_MARKER_PAIRS, prog } from './helpers';
+import { asOldNumberedKeyboard, at, MIN, OLD_MARKER_PAIRS, prog, RETIRED_MARKERS } from './helpers';
 
 const window = { startHour: 16, endHour: 24 };
 const toTelegram = (rows: { text: string; data: string }[][]) =>
@@ -68,13 +68,13 @@ describe('buildDayMessage', () => {
     expect(msg.text).toContain(`\n${STARRED_MARKER} 18:00 · HRT 2 · D1`);
   });
 
-  it('prefixes only starred lines with ★; unstarred lines have no marker', () => {
+  it('prefixes only starred lines with ⭐; unstarred lines have no marker', () => {
     const two = [prog({ start: '2026-12-08T17:00:00Z', title: 'A' }), prog({ start: '2026-12-08T18:00:00Z', title: 'B' })];
     const lines = buildDayMessage(day, two, new Set([two[0]!.id]), window).text.split('\n');
     expect(lines.filter((l) => l.startsWith(`${STARRED_MARKER} 18:00 · `))).toHaveLength(1);
     expect(lines.filter((l) => l.startsWith('19:00 · '))).toHaveLength(1);
     expect(lines.some((l) => l.startsWith(UNSTARRED_MARKER))).toBe(false);
-    expect(STARRED_MARKER).toBe('★');
+    expect(STARRED_MARKER).toBe('⭐');
     expect(UNSTARRED_MARKER).toBe('☆');
   });
 
@@ -152,7 +152,7 @@ describe('starButtonLabel', () => {
   it('is "<marker> HH:MM <title>" in Zagreb time', () => {
     const p = prog({ start: '2026-12-08T18:05:00Z', title: 'Tajne starog Rima' });
     expect(starButtonLabel(p, false)).toBe('☆ 19:05 Tajne starog Rima');
-    expect(starButtonLabel(p, true)).toBe('★ 19:05 Tajne starog Rima');
+    expect(starButtonLabel(p, true)).toBe('⭐ 19:05 Tajne starog Rima');
   });
 
   it('cuts long titles to BUTTON_TITLE_MAX_CHARS with "…" and leaves titles at the limit whole', () => {
@@ -160,7 +160,7 @@ describe('starButtonLabel', () => {
     const exact = 'a'.repeat(BUTTON_TITLE_MAX_CHARS);
     expect(starButtonLabel(prog({ start: '2026-12-08T18:05:00Z', title: exact }), false)).toBe(`☆ 19:05 ${exact}`);
     const long = prog({ start: '2026-12-08T18:05:00Z', title: 'Nacionalni parkovi iz zraka: Island i Norveška' });
-    const title = starButtonLabel(long, true).slice('★ 19:05 '.length);
+    const title = starButtonLabel(long, true).slice('⭐ 19:05 '.length);
     expect(title.length).toBeLessThanOrEqual(BUTTON_TITLE_MAX_CHARS);
     // truncate cuts at a word boundary: "zraka:" does not fit with the "…", so the cut falls before it.
     expect(title).toBe('Nacionalni parkovi iz…');
@@ -194,10 +194,7 @@ describe('buildStarredList', () => {
     expect(text).toBe(
       `${STARRED_MARKER} Označene emisije:\n\n• uto 8. 12. 20:15 · HRT 2 · U tijeku (u tijeku)\n• sri 9. 12. 20:15 · HRT 2 · Sutra`,
     );
-    for (const { starred, unstarred } of OLD_MARKER_PAIRS) {
-      expect(text).not.toContain(starred);
-      expect(text).not.toContain(unstarred);
-    }
+    for (const marker of RETIRED_MARKERS) expect(text).not.toContain(marker);
   });
   it('explains when nothing is starred', () => {
     expect(buildStarredList([], now)).toBe(
@@ -207,21 +204,18 @@ describe('buildStarredList', () => {
   it('/start and the star toast use the new marker', () => {
     expect(TEXT.start).toContain(`Označi ${STARRED_MARKER} one koje želiš gledati.`);
     expect(TEXT.starAdded).toBe(`${STARRED_MARKER} Označeno`);
-    expect(STARRED_MARKER).toBe('★');
+    expect(STARRED_MARKER).toBe('⭐');
     for (const text of [TEXT.start, TEXT.starAdded]) {
-      for (const { starred, unstarred } of OLD_MARKER_PAIRS) {
-        expect(text).not.toContain(starred);
-        expect(text).not.toContain(unstarred);
-      }
+      for (const marker of RETIRED_MARKERS) expect(text).not.toContain(marker);
     }
   });
 });
 
 describe('quick buttons', () => {
   it('has three labels in order: week, today, starred', () => {
-    expect(QUICK_BUTTONS).toEqual(['📅 Tjedan', '📆 Danas', '★ Favoriti']);
+    expect(QUICK_BUTTONS).toEqual(['📅 Tjedan', '📆 Danas', '⭐ Favoriti']);
     expect(QUICK_BUTTON_STARRED).toBe(`${STARRED_MARKER} Favoriti`);
-    expect(LEGACY_QUICK_BUTTON_STARRED).toBe('🔔 Favoriti');
+    expect(LEGACY_QUICK_BUTTONS_STARRED).toEqual(['🔔 Favoriti', '★ Favoriti']);
     expect(QUICK_BUTTONS).toEqual([QUICK_BUTTON_WEEK, QUICK_BUTTON_TODAY, QUICK_BUTTON_STARRED]);
   });
   it('labels are distinct and none starts with "/" (a label must never look like a command)', () => {

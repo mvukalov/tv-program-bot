@@ -9,7 +9,7 @@ import {
   TelegramUpdateSchema,
 } from '../src/core/telegram';
 import {
-  LEGACY_QUICK_BUTTON_STARRED,
+  LEGACY_QUICK_BUTTONS_STARRED,
   QUICK_BUTTON_STARRED,
   QUICK_BUTTON_TODAY,
   QUICK_BUTTON_WEEK,
@@ -82,15 +82,16 @@ describe('quickButtonCommand', () => {
     expect(quickButtonCommand(`  ${QUICK_BUTTON_TODAY}\n`)).toBe('danas');
   });
 
-  it('still accepts the old "🔔 Favoriti" label from reply keyboards sent before the ★ markers', () => {
-    expect(QUICK_BUTTON_STARRED).toBe('★ Favoriti');
-    expect(LEGACY_QUICK_BUTTON_STARRED).toBe('🔔 Favoriti');
-    expect(quickButtonCommand(LEGACY_QUICK_BUTTON_STARRED)).toBe('tjedan');
-    expect(quickButtonCommand(` ${LEGACY_QUICK_BUTTON_STARRED} `)).toBe('tjedan');
+  it('still accepts the earlier labels "🔔 Favoriti" and "★ Favoriti" from reply keyboards already in the chat', () => {
+    expect(QUICK_BUTTON_STARRED).toBe('⭐ Favoriti');
+    for (const label of ['🔔 Favoriti', '★ Favoriti']) {
+      expect(quickButtonCommand(label)).toBe('tjedan');
+      expect(quickButtonCommand(` ${label} `)).toBe('tjedan');
+    }
   });
 
   it('rejects near-miss labels and other text', () => {
-    for (const text of ['📅 tjedan', '📆 DANAS', 'Tjedan', 'Danas', 'Favoriti', '★Favoriti', '☆ Favoriti', '🔔Favoriti', '🔕 Favoriti', '', 'bok', '/danas']) {
+    for (const text of ['📅 tjedan', '📆 DANAS', 'Tjedan', 'Danas', 'Favoriti', '★Favoriti', '⭐Favoriti', '✅ Favoriti', '☆ Favoriti', '🔔Favoriti', '🔕 Favoriti', '', 'bok', '/danas']) {
       expect(quickButtonCommand(text)).toBeNull();
     }
   });
@@ -122,7 +123,7 @@ describe('TelegramUpdateSchema and routeUpdate', () => {
     expect(tap(QUICK_BUTTON_WEEK)).toEqual({ kind: 'command', command: 'digest', chatId: OWNER });
     expect(tap(QUICK_BUTTON_TODAY)).toEqual({ kind: 'command', command: 'danas', chatId: OWNER });
     expect(tap(QUICK_BUTTON_STARRED)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
-    expect(tap(LEGACY_QUICK_BUTTON_STARRED)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
+    for (const label of LEGACY_QUICK_BUTTONS_STARRED) expect(tap(label)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
     expect(tap('Danas')).toEqual({ kind: 'unknown', chatId: OWNER });
     expect(tap(QUICK_BUTTON_TODAY, 987, 987)).toEqual({ kind: 'ignore' });
     expect(tap(QUICK_BUTTON_TODAY, -100, OWNER)).toEqual({ kind: 'ignore' });

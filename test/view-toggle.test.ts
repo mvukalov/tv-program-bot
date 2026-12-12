@@ -15,12 +15,12 @@ import {
   UNSTARRED_MARKER,
   type KeyboardButton,
 } from '../src/core/messages';
-import { asOldNumberedKeyboard, at, MIN, OLD_MARKER_PAIRS, prog } from './helpers';
+import { asOldNumberedKeyboard, at, MIN, OLD_MARKER_PAIRS, prog, RETIRED_MARKERS } from './helpers';
 
 const window = { startHour: 16, endHour: 24 };
 const day = '2026-12-08';
 const toTelegram = (rows: KeyboardButton[][]) => rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
-/** Programme lines of a day message (no numbers: "[★ ]HH:MM · channel · …"). */
+/** Programme lines of a day message (no numbers: "[⭐ ]HH:MM · channel · …"). */
 const programmeLines = (text: string): string[] =>
   text.split('\n').filter((l) => /^\d\d:\d\d · /.test(l.replace(`${STARRED_MARKER} `, '')));
 /** Description of the n-th programme line (1-based). */
@@ -144,7 +144,7 @@ describe('toggle row position', () => {
     expect(idsFromKeyboard(toTelegram(rebuilt.keyboard))).toEqual(idsFromKeyboard(old));
   });
 
-  it('old numbered messages (🔔 / 🔕 and ✅ / ⭐) keep ids and view and are redrawn with one ★ / ☆ button each', () => {
+  it('old numbered messages (🔔 / 🔕 and ✅ / ⭐) keep ids and view and are redrawn with one ⭐ / ☆ button each', () => {
     for (const markers of OLD_MARKER_PAIRS) {
       for (const view of ['short', 'full'] as const) {
         const sent = buildDayMessage(day, seven, new Set([seven[1]!.id]), window, { view });
@@ -160,7 +160,7 @@ describe('toggle row position', () => {
         expect(texts.slice(0, 2)).toEqual([starButtonLabel(seven[0]!, false), starButtonLabel(seven[1]!, true)]);
         expect(rebuilt.text).toContain(`\n${STARRED_MARKER} 16:04 · `);
         expect(rebuilt.text).not.toMatch(/^(?:\S+ )?\d+\. /m);
-        for (const marker of [markers.starred, markers.unstarred]) {
+        for (const marker of RETIRED_MARKERS) {
           expect(rebuilt.text).not.toContain(marker);
           expect(texts.some((t) => t.includes(marker))).toBe(false);
         }
