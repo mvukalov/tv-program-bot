@@ -52,7 +52,7 @@ describe('message rebuild after a toggle', () => {
   const toTelegram = (rows: { text: string; data: string }[][]) =>
     rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
 
-  it('keeps the order from the keyboard and shows ★ on the starred item, line and button', () => {
+  it('keeps the order from the keyboard and shows ⭐ on the starred item, line and button', () => {
     const original = buildDayMessage('2026-12-08', items, new Set(), WINDOW);
     const ids = idsFromKeyboard(toTelegram(original.keyboard));
     expect(ids).toEqual(items.map((p) => p.id));

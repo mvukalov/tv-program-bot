@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toProgrammeRow } from '../src/core/ingest';
 import {
   buildDayMessage,
-  LEGACY_QUICK_BUTTON_STARRED,
+  LEGACY_QUICK_BUTTONS_STARRED,
   QUICK_BUTTONS,
   STARRED_MARKER,
   TEXT,
@@ -23,7 +23,7 @@ import {
   type TelegramClient,
 } from '../src/worker/telegramApi';
 import { createTestD1 } from './d1Sqlite';
-import { asOldNumberedKeyboard, at, OLD_MARKER_PAIRS, prog } from './helpers';
+import { asOldNumberedKeyboard, at, OLD_MARKER_PAIRS, prog, RETIRED_MARKERS } from './helpers';
 
 const TOKEN = '123456:FAKE-token-for-tests-only-not-real-xxxx';
 
@@ -63,7 +63,7 @@ describe('telegramClient (fake fetch)', () => {
         chat_id: 42,
         text: 'Bok',
         reply_markup: {
-          keyboard: [[{ text: '📅 Tjedan' }, { text: '📆 Danas' }, { text: '★ Favoriti' }]],
+          keyboard: [[{ text: '📅 Tjedan' }, { text: '📆 Danas' }, { text: '⭐ Favoriti' }]],
           is_persistent: true,
           resize_keyboard: true,
         },
@@ -313,7 +313,7 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
   });
 
   for (const markers of OLD_MARKER_PAIRS) {
-    it(`old numbered messages with ${markers.starred} / ${markers.unstarred} buttons: taps work and redraw with one ★ / ☆ button each`, async () => {
+    it(`old numbered messages with ${markers.starred} / ${markers.unstarred} buttons: taps work and redraw with one ⭐ / ☆ button each`, async () => {
       const starred = new Set([items[1]!.id]);
       const { api, edits, answered } = recordingApi();
       const deps = { db: fakeDb(items, starred), env, config, api };
@@ -343,8 +343,7 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
       for (const edit of edits) {
         expect(edit.text).toContain(`\n${STARRED_MARKER} 18:00 · HRT 2 · Prvi`);
         expect(edit.text).not.toMatch(/^(?:\S+ )?\d+\. /m);
-        expect(edit.text).not.toContain(markers.starred);
-        expect(edit.text).not.toContain(markers.unstarred);
+        for (const marker of RETIRED_MARKERS) expect(edit.text).not.toContain(marker);
       }
     });
   }
@@ -431,9 +430,10 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
   for (const [label, command, shows] of [
     ['📅 Tjedan', '/digest', 'Četvrtak'],
     ['📆 Danas', '/danas', 'Prvi'],
-    ['★ Favoriti', '/tjedan', 'Četvrtak'],
-    // The label on reply keyboards sent before the ★ markers (alias until the next /start).
-    [LEGACY_QUICK_BUTTON_STARRED, '/tjedan', 'Četvrtak'],
+    ['⭐ Favoriti', '/tjedan', 'Četvrtak'],
+    // Earlier labels on reply keyboards already in the chat (aliases until the next /start).
+    [LEGACY_QUICK_BUTTONS_STARRED[0], '/tjedan', 'Četvrtak'],
+    [LEGACY_QUICK_BUTTONS_STARRED[1], '/tjedan', 'Četvrtak'],
   ] as const) {
     it(`"${label}" sends exactly what ${command} sends`, async () => {
       const viaCommand = await run(command);

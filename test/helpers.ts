@@ -9,6 +9,8 @@ export const OLD_MARKER_PAIRS = [
   { starred: '🔔', unstarred: '🔕' },
   { starred: '✅', unstarred: '⭐' },
 ] as const;
+/** Markers no longer drawn. ⭐ is not here: it meant "unstarred" in the oldest messages and means "starred" now. */
+export const RETIRED_MARKERS = ['🔔', '🔕', '✅', '★'] as const;
 export type OldMarkers = (typeof OLD_MARKER_PAIRS)[number];
 const OLD_BUTTONS_PER_ROW = 5;
 

@@ -10,15 +10,15 @@ export const MAX_BUTTONS = 100;
 /** Titles in star button labels are cut to this many characters ("…" included). */
 export const BUTTON_TITLE_MAX_CHARS = 28;
 /** Marker of a starred programme (it gets reminders): line prefix and star button. */
-export const STARRED_MARKER = '★';
+export const STARRED_MARKER = '⭐';
 /** Marker of an unstarred programme: star button only, no prefix in the text line. */
 export const UNSTARRED_MARKER = '☆';
 /** Persistent reply keyboard (sent with /start): a tap arrives as a text message equal to the label. */
 export const QUICK_BUTTON_WEEK = '📅 Tjedan';
 export const QUICK_BUTTON_TODAY = '📆 Danas';
 export const QUICK_BUTTON_STARRED = `${STARRED_MARKER} Favoriti`;
-/** Label of the starred quick button before the ★ markers; reply keyboards already in the chat still send it. */
-export const LEGACY_QUICK_BUTTON_STARRED = '🔔 Favoriti';
+/** Earlier labels of the starred quick button; a reply keyboard already in the chat sends its label until /start. */
+export const LEGACY_QUICK_BUTTONS_STARRED = ['🔔 Favoriti', '★ Favoriti'] as const;
 /** One row, in this order. */
 export const QUICK_BUTTONS = [QUICK_BUTTON_WEEK, QUICK_BUTTON_TODAY, QUICK_BUTTON_STARRED] as const;
 
