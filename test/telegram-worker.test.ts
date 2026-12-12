@@ -360,37 +360,6 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     });
   }
 
-  const cardKeyboard = (p: Programme, isStarred: boolean) => toInlineKeyboard(buildCard(p, isStarred).keyboard).inline_keyboard;
-
-  it('a tap on a card edits only that card: prefix and button, both ways, with a toast', async () => {
-    const starred = new Set<string>();
-    const { api, edits, answered } = recordingApi();
-    const deps = { db: fakeDb(items, starred), env, config, api };
-    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, cardKeyboard(items[0]!, false)), deps);
-    expect([...starred]).toEqual([items[0]!.id]);
-    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, cardKeyboard(items[0]!, true)), deps);
-    expect([...starred]).toEqual([]);
-    expect(answered).toEqual(['⭐ Spremljeno', 'Uklonjeno']);
-    expect(edits).toEqual([
-      {
-        text: `⭐ 18:00 · HRT 2 · Prvi (Dokumentarni)\n${longDesc}`,
-        keyboard: [[{ text: '⭐ Spremljeno · ukloni', callback_data: `t:${items[0]!.id}` }]],
-      },
-      {
-        text: `18:00 · HRT 2 · Prvi (Dokumentarni)\n${longDesc}`,
-        keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `t:${items[0]!.id}` }]],
-      },
-    ]);
-  });
-
-  it('a tap on a card whose programme is gone answers with the existing toast and edits nothing', async () => {
-    const { api, edits, answered } = recordingApi();
-    const deps = { db: fakeDb([], new Set()), env, config, api };
-    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, cardKeyboard(items[0]!, false)), deps);
-    expect(answered).toEqual(['Taj termin više ne postoji']);
-    expect(edits).toEqual([]);
-  });
-
   it('PR #8 (★) and PR #9 (⭐) lists, also with one programme, stay lists after star and view taps', async () => {
     for (const marker of ['★', '⭐']) {
       for (const listed of [items, items.slice(0, 1)]) {
@@ -412,16 +381,28 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     }
   });
 
-  it('old lists without a toggle row stay lists; with a single programme they become a card (accepted)', async () => {
-    const plain = (listed: readonly Programme[]) =>
-      toInlineKeyboard(buildDayMessage('2026-12-08', listed, new Set(), config.window, { toggle: false }).keyboard)
-        .inline_keyboard;
-    const { api, edits } = recordingApi();
-    const deps = { db: fakeDb(items, new Set()), env, config, api };
-    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, plain(items)), deps);
-    await handleTelegramWebhook(SECRET, tap(`t:${items[1]!.id}`, plain(items.slice(1))), deps);
-    expect(edits[0]?.text).toContain('dokumentarci 16–24 h');
-    expect(edits[1]?.text).toBe(`⭐ 19:00 · HRT 2 · Drugi (Dokumentarni)\n${longDesc}`);
+  it('old lists without a toggle row stay lists, also with a single programme', async () => {
+    for (const listed of [items, items.slice(1)]) {
+      const { api, edits } = recordingApi();
+      const deps = { db: fakeDb(items, new Set()), env, config, api };
+      const plain = buildDayMessage('2026-12-08', listed, new Set(), config.window, { toggle: false }).keyboard;
+      await handleTelegramWebhook(SECRET, tap(`t:${items[1]!.id}`, toInlineKeyboard(plain).inline_keyboard), deps);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]?.text).toContain('📺 Utorak, 8. 12. · dokumentarci 16–24 h');
+      expect(edits[0]?.text).toContain('\n⭐ 19:00 · HRT 2 · Drugi');
+      expect(edits[0]?.keyboard.flat().map((b) => b.callback_data)).toEqual(['x:full', ...listed.map((p) => `t:${p.id}`)]);
+    }
+  });
+
+  it('a second tap on a stale list button still toggles (unchanged)', async () => {
+    const starred = new Set<string>();
+    const { api, answered } = recordingApi();
+    const deps = { db: fakeDb(items, starred), env, config, api };
+    const stale = sentKeyboard('short', new Set());
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, stale), deps);
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, stale), deps);
+    expect(answered).toEqual([TEXT.starAdded, TEXT.starRemoved]);
+    expect([...starred]).toEqual([]);
   });
 
   it('the view toggle swallows only "message is not modified" and always answers', async () => {
@@ -508,7 +489,7 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
       { text: '📺 Utorak, 8. 12. · 2 dokumentarca', markup: undefined, silent: false },
       ...today.map((p) => ({
         text: buildCard(p, false).text,
-        markup: { inline_keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `t:${p.id}` }]] },
+        markup: { inline_keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `s:${p.id}` }]] },
         silent: true,
       })),
     ]);
@@ -536,4 +517,120 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
       expect(await run(`  ${label} `)).toEqual(viaCommand);
     });
   }
+});
+
+describe('handleTelegramWebhook (card taps, SQLite D1)', () => {
+  const OWNER = 5550001;
+  const SECRET = 's'.repeat(64);
+  const env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_WEBHOOK_SECRET: SECRET, TELEGRAM_CHAT_ID: OWNER, WEEKDAYS: [1, 2, 3, 4, 5] } as TelegramEnv;
+  const config = { window: { startHour: 16, endHour: 24 } } as DigestConfig;
+  const p = prog({ start: '2026-12-08T17:00:00Z', title: 'Prvi', desc: 'Opis.' });
+  const NOON = at('2026-12-08T12:00:00Z');
+  const AFTER_START = at('2026-12-08T17:30:00Z');
+  const SAVED = {
+    text: '⭐ 18:00 · HRT 2 · Prvi (Dokumentarni)\nOpis.',
+    keyboard: [[{ text: '⭐ Spremljeno · ukloni', callback_data: `u:${p.id}` }]],
+  };
+  const UNSAVED = {
+    text: '18:00 · HRT 2 · Prvi (Dokumentarni)\nOpis.',
+    keyboard: [[{ text: '☆ Spremi u favorite', callback_data: `s:${p.id}` }]],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOON);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** `starRow`: an existing star whose 2 h reminder was already sent. */
+  async function setup({ stored = true, starRow = false } = {}) {
+    const t = createTestD1();
+    if (stored) await upsertProgrammes(t.db, [toProgrammeRow({ programme: p, kind: 'documentary' }, NOON)]);
+    if (starRow) {
+      t.sqlite
+        .prepare('INSERT INTO starred (programme_id, created_at, reminded_2h_at) VALUES (?, ?, ?)')
+        .run(p.id, '2026-12-07T06:00:00.000Z', '2026-12-08T15:00:00.000Z');
+    }
+    const edits: unknown[] = [];
+    const answered: (string | undefined)[] = [];
+    const api: TelegramClient = {
+      sendMessage: async () => {},
+      editMessageText: async (_chat, _msg, text, markup) => {
+        edits.push({ text, keyboard: markup?.inline_keyboard });
+      },
+      answerCallbackQuery: async (_id, text) => {
+        answered.push(text);
+      },
+    };
+    const tapCard = async (action: 's' | 'u', withMessage = true) => {
+      const keyboard = (action === 's' ? UNSAVED : SAVED).keyboard;
+      const message = { message_id: 7, chat: { id: OWNER }, ...(withMessage ? { reply_markup: { inline_keyboard: keyboard } } : {}) };
+      const body = async () => ({
+        update_id: 9,
+        callback_query: { id: 'cq', from: { id: OWNER }, data: `${action}:${p.id}`, message },
+      });
+      expect(await handleTelegramWebhook(SECRET, body, { db: t.db, env, config, api })).toBe(200);
+    };
+    const stars = () => t.sqlite.prepare('SELECT * FROM starred').all().map((r) => ({ ...r }));
+    return { edits, answered, tapCard, stars };
+  }
+
+  it('saves and removes, redrawing the card each time', async () => {
+    const t = await setup();
+    await t.tapCard('s');
+    expect(t.stars()).toHaveLength(1);
+    await t.tapCard('u');
+    expect(t.stars()).toEqual([]);
+    expect(t.edits).toEqual([SAVED, UNSAVED]);
+    expect(t.answered).toEqual(['⭐ Spremljeno', 'Uklonjeno']);
+  });
+
+  it('stale "Spremi" card of a saved programme keeps the star row untouched and is redrawn as saved', async () => {
+    const t = await setup({ starRow: true });
+    const before = t.stars();
+    await t.tapCard('s');
+    await t.tapCard('s');
+    expect(t.stars()).toEqual(before);
+    expect(before[0]).toMatchObject({ created_at: '2026-12-07T06:00:00.000Z', reminded_2h_at: '2026-12-08T15:00:00.000Z' });
+    expect(t.edits).toEqual([SAVED, SAVED]);
+    expect(t.answered).toEqual(['⭐ Spremljeno', '⭐ Spremljeno']);
+  });
+
+  it('stale "ukloni" card of an unsaved programme stays unsaved and is redrawn', async () => {
+    const t = await setup();
+    await t.tapCard('u');
+    expect(t.stars()).toEqual([]);
+    expect(t.edits).toEqual([UNSAVED]);
+    expect(t.answered).toEqual(['Uklonjeno']);
+  });
+
+  it('started programme: saving is refused, removing still works', async () => {
+    vi.setSystemTime(AFTER_START);
+    const fresh = await setup();
+    await fresh.tapCard('s');
+    expect(fresh.stars()).toEqual([]);
+    expect(fresh.answered).toEqual(['Već je počelo']);
+
+    const saved = await setup({ starRow: true });
+    await saved.tapCard('u');
+    expect(saved.stars()).toEqual([]);
+    expect(saved.edits).toEqual([UNSAVED]);
+    expect(saved.answered).toEqual(['Uklonjeno']);
+  });
+
+  it('programme gone: existing toast, no edit; a leftover star can still be removed', async () => {
+    const gone = await setup({ stored: false });
+    await gone.tapCard('s');
+    await gone.tapCard('u');
+    expect(gone.answered).toEqual(['Taj termin više ne postoji', 'Taj termin više ne postoji']);
+    expect(gone.edits).toEqual([]);
+
+    const leftover = await setup({ stored: false, starRow: true });
+    await leftover.tapCard('u');
+    expect(leftover.stars()).toEqual([]);
+    expect(leftover.answered).toEqual(['Uklonjeno']);
+    expect(leftover.edits).toEqual([]);
+  });
 });

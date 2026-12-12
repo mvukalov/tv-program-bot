@@ -2,18 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCard,
   CARD_DESC_MAX_CHARS,
+  cardCallbackData,
   cardDayMessages,
   dayHeading,
-  isCardKeyboard,
+  parseCardCallback,
   planCards,
   skippedLine,
   todayMessages,
 } from '../src/core/cards';
-import { buildDayMessage, type KeyboardButton } from '../src/core/messages';
-import { asOldNumberedKeyboard, at, MIN, OLD_MARKER_PAIRS, prog } from './helpers';
+import { parseStarCallback, parseViewCallback } from '../src/core/messages';
+import { at, MIN, prog } from './helpers';
 
-const window = { startHour: 16, endHour: 24 };
-const toTelegram = (rows: KeyboardButton[][]) => rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
 const many = (n: number, day = '2026-12-14') =>
   Array.from({ length: n }, (_, i) =>
     prog({ start: new Date(at(`${day}T15:00:00Z`) + i * 5 * MIN).toISOString(), title: `D${i + 1}` }),
@@ -30,12 +29,12 @@ describe('buildCard', () => {
   it('has the programme line, the description on the next line and exactly one button', () => {
     expect(buildCard(p, false)).toEqual({
       text: '19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)\nOpis.',
-      keyboard: [[{ text: '☆ Spremi u favorite', data: `t:${p.id}` }]],
+      keyboard: [[{ text: '☆ Spremi u favorite', data: `s:${p.id}` }]],
       silent: true,
     });
     expect(buildCard(p, true)).toEqual({
       text: '⭐ 19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)\nOpis.',
-      keyboard: [[{ text: '⭐ Spremljeno · ukloni', data: `t:${p.id}` }]],
+      keyboard: [[{ text: '⭐ Spremljeno · ukloni', data: `u:${p.id}` }]],
       silent: true,
     });
   });
@@ -55,33 +54,30 @@ describe('buildCard', () => {
   });
 });
 
-describe('isCardKeyboard', () => {
-  it('recognises cards, whatever their label says', () => {
-    expect(isCardKeyboard(toTelegram(buildCard(p, false).keyboard))).toBe(true);
-    expect(isCardKeyboard(toTelegram(buildCard(p, true).keyboard))).toBe(true);
-    expect(isCardKeyboard([[{ text: '🔔 1', callback_data: `t:${p.id}` }]])).toBe(true);
+describe('card callback data', () => {
+  it('an unstarred card sets, a starred card removes; both parse back', () => {
+    expect(cardCallbackData('set', p.id)).toBe(`s:${p.id}`);
+    expect(cardCallbackData('unset', p.id)).toBe(`u:${p.id}`);
+    expect(parseCardCallback(`s:${p.id}`)).toEqual({ action: 'set', id: p.id });
+    expect(parseCardCallback(`u:${p.id}`)).toEqual({ action: 'unset', id: p.id });
   });
 
-  it('treats every old list as a list, also with one programme', () => {
-    for (const n of [1, 2, 7]) {
-      for (const view of ['short', 'full'] as const) {
-        const list = toTelegram(buildDayMessage('2026-12-14', many(n), new Set(), window, { view }).keyboard);
-        expect(isCardKeyboard(list)).toBe(false);
-        for (const markers of OLD_MARKER_PAIRS) expect(isCardKeyboard(asOldNumberedKeyboard(list, markers))).toBe(false);
-      }
+  it('card and list data never read as each other', () => {
+    for (const data of [`t:${p.id}`, 'x:full', 's:', 'u:', '', 'nope']) expect(parseCardCallback(data)).toBeNull();
+    for (const action of ['set', 'unset'] as const) {
+      const data = cardCallbackData(action, p.id);
+      expect(parseStarCallback(data)).toBeNull();
+      expect(parseViewCallback(data)).toBeNull();
     }
-    const plain = toTelegram(buildDayMessage('2026-12-14', many(2), new Set(), window, { toggle: false }).keyboard);
-    expect(isCardKeyboard(plain)).toBe(false);
-    for (const markers of OLD_MARKER_PAIRS) expect(isCardKeyboard(asOldNumberedKeyboard(plain, markers))).toBe(false);
   });
 
-  it('rejects empty keyboards, a lone toggle and other buttons, even with a card label', () => {
-    const label = '☆ Spremi u favorite';
-    expect(isCardKeyboard([])).toBe(false);
-    expect(isCardKeyboard([[]])).toBe(false);
-    expect(isCardKeyboard([[{ text: label }]])).toBe(false);
-    expect(isCardKeyboard([[{ text: label, callback_data: 'x:full' }]])).toBe(false);
-    expect(isCardKeyboard([[{ text: label, callback_data: 't:a' }], [{ text: label, callback_data: 'x:full' }]])).toBe(false);
+  it('stays within 64 bytes, also for the longest channel id /ingest accepts; a longer id throws', () => {
+    for (const action of ['set', 'unset'] as const) {
+      const bytes = (id: string) => new TextEncoder().encode(cardCallbackData(action, id)).length;
+      expect(bytes(p.id)).toBeLessThanOrEqual(64);
+      expect(bytes(`${'9'.repeat(32)}|2026-12-08T18:30:00.000Z`)).toBeLessThanOrEqual(64);
+      expect(() => cardCallbackData(action, 'x'.repeat(63))).toThrow('callback_data too long');
+    }
   });
 });
 
@@ -99,11 +95,15 @@ describe('texts', () => {
     expect(dayHeading('2026-12-15', 0)).toBe('📺 Utorak, 15. 12. · Nema dokumentaraca.');
   });
 
-  it('skipped line: count with the right form and the /danas hint', () => {
+  it('skipped line inside /danas has the count only', () => {
+    expect(skippedLine(6, 'danas')).toBe('Još 6 emisija nije prikazano.');
+  });
+
+  it('skipped line in the digest: count with the right form and the /danas hint', () => {
     const hint = 'Naredba /danas prikazuje dokumentarce za taj dan kad on dođe.';
-    expect(skippedLine(1)).toBe(`Još 1 emisija nije prikazana. ${hint}`);
-    expect(skippedLine(3)).toBe(`Još 3 emisije nisu prikazane. ${hint}`);
-    expect(skippedLine(6)).toBe(`Još 6 emisija nije prikazano. ${hint}`);
+    expect(skippedLine(1, 'digest')).toBe(`Još 1 emisija nije prikazana. ${hint}`);
+    expect(skippedLine(3, 'digest')).toBe(`Još 3 emisije nisu prikazane. ${hint}`);
+    expect(skippedLine(6, 'digest')).toBe(`Još 6 emisija nije prikazano. ${hint}`);
   });
 });
 

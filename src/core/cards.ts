@@ -1,10 +1,7 @@
 import {
-  callbackDataOf,
   croatianPlural,
-  parseStarCallback,
-  parseViewCallback,
+  programmeCallbackData,
   STARRED_MARKER,
-  starCallbackData,
   truncate,
   UNSTARRED_MARKER,
   type KeyboardButton,
@@ -50,20 +47,32 @@ export function buildCard(p: Programme, starred: boolean): OutgoingMessage {
   const desc = truncate(p.desc, CARD_DESC_MAX_CHARS);
   return {
     text: desc ? `${head}\n${desc}` : head,
-    keyboard: [[{ text: starred ? CARD_BUTTON_REMOVE : CARD_BUTTON_SAVE, data: starCallbackData(p.id) }]],
+    keyboard: [
+      [
+        starred
+          ? { text: CARD_BUTTON_REMOVE, data: cardCallbackData('unset', p.id) }
+          : { text: CARD_BUTTON_SAVE, data: cardCallbackData('set', p.id) },
+      ],
+    ],
     silent: CARD_SILENT,
   };
 }
 
-/**
- * True for a card: exactly one row with exactly one star button. Anything else (several buttons, a view toggle row)
- * is an old list message. Decided by keyboard shape and callback_data only, never by labels or text.
- */
-export function isCardKeyboard(rows: ReadonlyArray<ReadonlyArray<object>>): boolean {
-  const button = rows.length === 1 && rows[0]?.length === 1 ? rows[0][0] : undefined;
-  if (button === undefined) return false;
-  const data = callbackDataOf(button);
-  return parseViewCallback(data) === null && parseStarCallback(data) !== null;
+/** What a card button does: set the star or remove it. Explicit, so a stale card never does the opposite. */
+export type CardAction = 'set' | 'unset';
+const ACTION_PREFIX: Readonly<Record<CardAction, string>> = { set: 's:', unset: 'u:' };
+
+/** "s:<programme id>" or "u:<programme id>". */
+export const cardCallbackData = (action: CardAction, programmeId: string): string =>
+  programmeCallbackData(ACTION_PREFIX[action], programmeId);
+
+/** The action and programme id of a card button; null for anything else (list buttons "t:", view toggles "x:"). */
+export function parseCardCallback(data: string): { action: CardAction; id: string } | null {
+  for (const action of ['set', 'unset'] as const) {
+    const prefix = ACTION_PREFIX[action];
+    if (data.startsWith(prefix) && data.length > prefix.length) return { action, id: data.slice(prefix.length) };
+  }
+  return null;
 }
 
 /** "📺 Utorak, 15. 12. · 3 dokumentarca", or "… · Nema dokumentaraca." for an empty day. */
@@ -73,10 +82,11 @@ export function dayHeading(dayKey: string, count: number): string {
   return `📺 ${formatDayHeader(dayKey)} · ${rest}`;
 }
 
-/** The last message of a run that hit its cap. /danas only ever shows the current day, so it says so. */
-export function skippedLine(count: number): string {
+/** The last message of a run that hit its cap. The digest adds when /danas helps; inside /danas that says nothing. */
+export function skippedLine(count: number, where: 'digest' | 'danas'): string {
   const what = croatianPlural(count, 'emisija nije prikazana', 'emisije nisu prikazane', 'emisija nije prikazano');
-  return `Još ${count} ${what}. Naredba /danas prikazuje dokumentarce za taj dan kad on dođe.`;
+  const hint = where === 'digest' ? ' Naredba /danas prikazuje dokumentarce za taj dan kad on dođe.' : '';
+  return `Još ${count} ${what}.${hint}`;
 }
 
 export interface CardDay {
