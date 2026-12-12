@@ -127,8 +127,8 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
 }
 
 /**
- * Star toggle (Goal 4). The message's own keyboard holds the programme ids in number order, so the edited message
- * keeps its numbering and nothing is stored per message. The callback query is always answered, even on errors.
+ * Star toggle (Goal 4). The message's own keyboard holds the programme ids in message order, so the edited message
+ * keeps its order and nothing is stored per message. The callback query is always answered, even on errors.
  */
 async function onStarTap(route: Extract<Route, { kind: 'star' }>, { db, config, api }: TelegramDeps): Promise<void> {
   let toast: string = TEXT.error;

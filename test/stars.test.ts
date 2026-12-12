@@ -52,7 +52,7 @@ describe('message rebuild after a toggle', () => {
   const toTelegram = (rows: { text: string; data: string }[][]) =>
     rows.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data })));
 
-  it('keeps the numbering from the keyboard and shows 🔔 on the starred item', () => {
+  it('keeps the order from the keyboard and shows ★ on the starred item, line and button', () => {
     const original = buildDayMessage('2026-12-08', items, new Set(), WINDOW);
     const ids = idsFromKeyboard(toTelegram(original.keyboard));
     expect(ids).toEqual(items.map((p) => p.id));
@@ -62,16 +62,16 @@ describe('message rebuild after a toggle', () => {
 
     expect(rebuilt.ids).toEqual(original.ids);
     const [on, off] = [STARRED_MARKER, UNSTARRED_MARKER];
-    expect(rebuilt.text).toContain(`${on} 4. `);
+    expect(rebuilt.text).toContain(`\n${on} 20:15 · HRT 2 · Dokumentarac 4`);
     expect(rebuilt.text.split(on)).toHaveLength(2);
     expect(rebuilt.keyboard.flat().map((b) => b.text)).toEqual([
       '📖 Cijeli opisi',
-      `${off} 1`,
-      `${off} 2`,
-      `${off} 3`,
-      `${on} 4`,
-      `${off} 5`,
-      `${off} 6`,
+      `${off} 16:10 Dokumentarac 1`,
+      `${off} 18:00 Dokumentarac 2`,
+      `${off} 19:30 Dokumentarac 3`,
+      `${on} 20:15 Dokumentarac 4`,
+      `${off} 21:00 Dokumentarac 5`,
+      `${off} 22:40 Dokumentarac 6`,
     ]);
     expect(rebuilt.text.replace(`${on} `, '')).toBe(original.text);
   });

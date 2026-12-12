@@ -88,7 +88,7 @@ bot.command('tjedan', async (ctx) => {
 bot.callbackQuery(/^t:/, async (ctx) => {
   const id = parseStarCallback(ctx.callbackQuery.data);
   const programme = id ? byId.get(id) : undefined;
-  // The message's own keyboard tells which programmes it lists, in number order.
+  // The message's own keyboard tells which programmes it lists, in message order.
   const listedIds = idsFromKeyboard(ctx.callbackQuery.message?.reply_markup?.inline_keyboard ?? []);
   if (!id || !programme || !listedIds.includes(id)) {
     await ctx.answerCallbackQuery({ text: 'Ova poruka je zastarjela. Pošalji /tjedan.' });

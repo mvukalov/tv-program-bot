@@ -8,8 +8,13 @@ import {
   secretTokenMatches,
   TelegramUpdateSchema,
 } from '../src/core/telegram';
-import { QUICK_BUTTON_STARRED, QUICK_BUTTON_TODAY, QUICK_BUTTON_WEEK } from '../src/core/messages';
-import { OLD_UNSTARRED_MARKER } from './helpers';
+import {
+  LEGACY_QUICK_BUTTON_STARRED,
+  QUICK_BUTTON_STARRED,
+  QUICK_BUTTON_TODAY,
+  QUICK_BUTTON_WEEK,
+} from '../src/core/messages';
+import { OLD_MARKER_PAIRS } from './helpers';
 
 const OWNER = 123456789;
 
@@ -77,8 +82,15 @@ describe('quickButtonCommand', () => {
     expect(quickButtonCommand(`  ${QUICK_BUTTON_TODAY}\n`)).toBe('danas');
   });
 
+  it('still accepts the old "🔔 Favoriti" label from reply keyboards sent before the ★ markers', () => {
+    expect(QUICK_BUTTON_STARRED).toBe('★ Favoriti');
+    expect(LEGACY_QUICK_BUTTON_STARRED).toBe('🔔 Favoriti');
+    expect(quickButtonCommand(LEGACY_QUICK_BUTTON_STARRED)).toBe('tjedan');
+    expect(quickButtonCommand(` ${LEGACY_QUICK_BUTTON_STARRED} `)).toBe('tjedan');
+  });
+
   it('rejects near-miss labels and other text', () => {
-    for (const text of ['📅 tjedan', '📆 DANAS', 'Tjedan', 'Danas', 'Favoriti', '🔔Favoriti', '🔕 Favoriti', '', 'bok', '/danas']) {
+    for (const text of ['📅 tjedan', '📆 DANAS', 'Tjedan', 'Danas', 'Favoriti', '★Favoriti', '☆ Favoriti', '🔔Favoriti', '🔕 Favoriti', '', 'bok', '/danas']) {
       expect(quickButtonCommand(text)).toBeNull();
     }
   });
@@ -110,6 +122,7 @@ describe('TelegramUpdateSchema and routeUpdate', () => {
     expect(tap(QUICK_BUTTON_WEEK)).toEqual({ kind: 'command', command: 'digest', chatId: OWNER });
     expect(tap(QUICK_BUTTON_TODAY)).toEqual({ kind: 'command', command: 'danas', chatId: OWNER });
     expect(tap(QUICK_BUTTON_STARRED)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
+    expect(tap(LEGACY_QUICK_BUTTON_STARRED)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
     expect(tap('Danas')).toEqual({ kind: 'unknown', chatId: OWNER });
     expect(tap(QUICK_BUTTON_TODAY, 987, 987)).toEqual({ kind: 'ignore' });
     expect(tap(QUICK_BUTTON_TODAY, -100, OWNER)).toEqual({ kind: 'ignore' });
@@ -125,7 +138,7 @@ describe('TelegramUpdateSchema and routeUpdate', () => {
   });
 
   it('routes an owner star tap with the message keyboard', () => {
-    const keyboard = [[{ text: `${OLD_UNSTARRED_MARKER} 1`, callback_data: 't:274913832105|2026-12-08T19:15:00.000Z' }]];
+    const keyboard = [[{ text: `${OLD_MARKER_PAIRS[1].unstarred} 1`, callback_data: 't:274913832105|2026-12-08T19:15:00.000Z' }]];
     const update = parse({
       update_id: 7,
       callback_query: {

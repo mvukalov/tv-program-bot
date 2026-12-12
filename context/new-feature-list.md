@@ -17,8 +17,11 @@ Ideas that are not in the v1 scope. Nothing here is planned until it moves into 
 
 ## Planned fixes
 
-- **Marker wording follow-up** (Martin, Dec 2026, after `fix/reminder-marker`): `TEXT.moved` and `TEXT.vanished` still
-  say "Zvjezdica je prebačena / uklonjena" although the marker is now 🔔; and `TEXT.start` says "Označi 🔔" while the
-  button to tap shows 🔕. Small wording fix, if wanted.
+- **Marker wording follow-up** (Martin, Dec 2026): `TEXT.start` says "Označi ★" while the button to tap shows ☆. Small
+  wording fix, if wanted.
 - **Ingest retry** (Martin, Dec 2026): in `scripts/ingest.ts`, retry a pair's POST once on a 5xx or Cloudflare error
   1102 (Worker exceeded its resource limits) before giving up. Safe because the upsert is idempotent.
+- **Flaky timeout in `test/prune.test.ts`** (Martin, Dec 2026, found in `feature/button-per-programme`): "matches every
+  15 minutes through 2026, one programme per payload, with neighbours stored" sometimes exceeds Vitest's default
+  5000 ms timeout in a full parallel run. No assertion fails. Likely remedy: an explicit timeout for this test, or fewer
+  steps that still cover both DST changes.
