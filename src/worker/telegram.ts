@@ -1,3 +1,4 @@
+import { buildCard, isCardKeyboard, MAX_MESSAGES_COMMAND, planCards, skippedLine, todayMessages } from '../core/cards';
 import { nextDigestDays, selectForDay } from '../core/digest';
 import {
   buildDayMessage,
@@ -8,8 +9,8 @@ import {
   parseStarCallback,
   parseViewCallback,
   TEXT,
-  type BuiltDayMessage,
   type DayView,
+  type KeyboardButton,
 } from '../core/messages';
 import { toggleStar } from '../core/stars';
 import {
@@ -21,7 +22,7 @@ import {
   type Route,
 } from '../core/telegram';
 import { dayKeyOf, isoWeekday } from '../core/time';
-import { runDigest, sendDayMessage } from './digest';
+import { runDigest, sendMessages } from './digest';
 import type { DigestConfig, TelegramEnv } from './env';
 import { addStar, programmesByIds, programmesInRange, removeStar, starredAmong, starredNotEnded } from './store';
 import { quickReplyKeyboard, TelegramApiError, toInlineKeyboard, type TelegramClient } from './telegramApi';
@@ -100,12 +101,14 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
       const [today] = nextDigestDays(now, 1, config);
       if (today === undefined) return;
       const items = selectForDay(await programmesInRange(db, today.from, today.to, config.kinds), today, now, config);
+      const plan = planCards([{ dayKey: today.dayKey, items }], MAX_MESSAGES_COMMAND);
       const starred = await starredAmong(
         db,
-        items.map((p) => p.id),
+        plan.days.flatMap((d) => d.items.map((p) => p.id)),
       );
-      console.log(`telegram: /danas items=${items.length}`);
-      await sendDayMessage(api, chatId, buildDayMessage(today.dayKey, items, starred, config.window));
+      console.log(`telegram: /danas items=${items.length} skipped=${plan.skipped}`);
+      await sendMessages(api, chatId, todayMessages(plan, starred));
+      if (plan.skipped > 0) await api.sendMessage(chatId, skippedLine(plan.skipped));
       return;
     }
     case 'tjedan': {
@@ -116,7 +119,7 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
     }
     case 'digest': {
       const run = await runDigest(api, db, config, chatId, now, 'force');
-      console.log(`telegram: /digest sent=${run.sent} heldBack=${run.heldBack} warned=${run.warned}`);
+      console.log(`telegram: /digest sent=${run.sent} cards=${run.cards} skipped=${run.skipped} heldBack=${run.heldBack} warned=${run.warned}`);
       return;
     }
     default: {
@@ -127,8 +130,9 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
 }
 
 /**
- * Star toggle (Goal 4). The message's own keyboard holds the programme ids in message order, so the edited message
- * keeps its order and nothing is stored per message. The callback query is always answered, even on errors.
+ * Star toggle. A card is redrawn as a card, an old list message as a list. The message's own keyboard holds the
+ * programme ids in message order, so an edited list keeps its order and nothing is stored per message. The callback
+ * query is always answered, even on errors.
  */
 async function onStarTap(route: Extract<Route, { kind: 'star' }>, { db, config, api }: TelegramDeps): Promise<void> {
   let toast: string = TEXT.error;
@@ -170,14 +174,19 @@ async function onStarTap(route: Extract<Route, { kind: 'star' }>, { db, config, 
       }
     }
 
-    // Rebuild in the keyboard's order. No keyboard (message too old for Telegram to show): the star is saved, no edit.
+    if (route.message?.keyboard && isCardKeyboard(route.message.keyboard)) {
+      if (programme) await editMessage(api, route.message, buildCard(programme, starred.has(id)));
+      return;
+    }
+    // Old list message: rebuild in the keyboard's order. No keyboard (message too old for Telegram to show): the star
+    // is saved, no edit.
     const items = itemsForIds(ids, programmes);
     const firstItem = items[0];
     if (firstItem === undefined || route.message === null) return;
     // The star keeps the message's current view (full stays full, short stays short).
     const view = route.message.keyboard ? modeFromKeyboard(route.message.keyboard) : 'short';
     const rebuilt = buildDayMessage(dayKeyOf(firstItem.start), items, starred, config.window, { view });
-    await editDayMessage(api, route.message, rebuilt);
+    await editMessage(api, route.message, rebuilt);
   } finally {
     console.log(`telegram: star ${outcome}`);
     await api.answerCallbackQuery(route.callbackQueryId, toast);
@@ -186,7 +195,7 @@ async function onStarTap(route: Extract<Route, { kind: 'star' }>, { db, config, 
 
 /**
  * View toggle ("x:full" / "x:short"): redraws the same programmes, in the keyboard's order and with their current
- * stars, in the other view. Nothing is stored. The callback query is always answered, even on errors.
+ * stars, in the other view. Only old list messages have this button. Nothing is stored. The callback query is always answered, even on errors.
  */
 async function onViewTap(
   route: Extract<Route, { kind: 'star' }>,
@@ -206,7 +215,7 @@ async function onViewTap(
       return;
     }
     const rebuilt = buildDayMessage(dayKeyOf(firstItem.start), items, starred, config.window, { view });
-    await editDayMessage(api, route.message, rebuilt);
+    await editMessage(api, route.message, rebuilt);
     outcome = `${view} items=${items.length}`;
     toast = view === 'full' ? TEXT.viewFull : TEXT.viewShort;
   } finally {
@@ -215,11 +224,11 @@ async function onViewTap(
   }
 }
 
-/** Edits a day message in place. Only Telegram's exact "message is not modified" answer (double tap) is swallowed. */
-async function editDayMessage(
+/** Edits a card or a list message in place. Only Telegram's exact "message is not modified" answer (double tap) is swallowed. */
+async function editMessage(
   api: TelegramClient,
   message: { chatId: number; messageId: number },
-  rebuilt: BuiltDayMessage,
+  rebuilt: { text: string; keyboard: KeyboardButton[][] },
 ): Promise<void> {
   try {
     await api.editMessageText(message.chatId, message.messageId, rebuilt.text, toInlineKeyboard(rebuilt.keyboard));

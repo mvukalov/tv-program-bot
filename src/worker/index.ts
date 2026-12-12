@@ -84,7 +84,7 @@ async function scheduledDigest(bindings: Bindings, now: number): Promise<void> {
       now,
       'cron',
     );
-    console.log(`digest: sent ${run.sent}, held back ${run.heldBack}, warned ${run.warned}`);
+    console.log(`digest: sent ${run.sent}, cards ${run.cards}, skipped ${run.skipped}, held back ${run.heldBack}, warned ${run.warned}`);
   } catch (err) {
     // Not rethrown: the runtime would log the whole error. The next hourly run retries the unsent days.
     logError('digest: failed', err);

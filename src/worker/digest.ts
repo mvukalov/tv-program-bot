@@ -1,4 +1,12 @@
 import {
+  cardDayMessages,
+  MAX_MESSAGES_COMMAND,
+  MAX_MESSAGES_CRON,
+  planCards,
+  skippedLine,
+  type OutgoingMessage,
+} from '../core/cards';
+import {
   digestMondayKey,
   isIngestStale,
   nextDigestDays,
@@ -7,23 +15,29 @@ import {
   shouldSendDigest,
   type DigestMode,
 } from '../core/digest';
-import { buildDayMessage, TEXT, type KeyboardButton } from '../core/messages';
+import { TEXT } from '../core/messages';
 import type { DigestConfig } from './env';
 import { getMeta, META_LAST_INGEST_AT, metaKeysWithPrefix, programmesInRange, setMeta, starredAmong } from './store';
 import { toInlineKeyboard, type TelegramClient } from './telegramApi';
 
-/** Sends one day message; a day without matches is a single line without a keyboard. */
-export async function sendDayMessage(
+/** Sends messages one after the other, so they arrive in order. The first failure stops the rest and is thrown. */
+export async function sendMessages(
   api: TelegramClient,
   chatId: number,
-  message: { text: string; keyboard: KeyboardButton[][] },
+  messages: readonly OutgoingMessage[],
 ): Promise<void> {
-  await api.sendMessage(chatId, message.text, message.keyboard.length > 0 ? toInlineKeyboard(message.keyboard) : undefined);
+  for (const { text, keyboard, silent } of messages) {
+    await api.sendMessage(chatId, text, keyboard.length > 0 ? toInlineKeyboard(keyboard) : undefined, silent);
+  }
 }
 
 export interface DigestRun {
-  /** Day messages sent. */
+  /** Days sent (heading and cards). */
   sent: number;
+  /** Programme cards sent. */
+  cards: number;
+  /** Programmes left out because of the message cap. */
+  skipped: number;
   /** Empty days held back because the data looked missing or stale (the next hour retries them). */
   heldBack: number;
   warned: boolean;
@@ -31,8 +45,9 @@ export interface DigestRun {
 
 /**
  * Executes planDigest (src/core/digest.ts, where the rules live and are tested): loads the week, sends the
- * warning and the day messages, and marks each sent day right after its send (cron), so a crash later in the
- * loop never repeats the days already sent.
+ * warning and the days as cards, and marks each day right after its last message (cron), so a failure later in the
+ * loop never repeats the days already sent; the day it interrupts is sent again whole by the next hourly run.
+ * Programmes over the message cap are left out for good: their day is marked too, and the last message says so.
  */
 export async function runDigest(
   api: TelegramClient,
@@ -42,7 +57,7 @@ export async function runDigest(
   now: number,
   mode: DigestMode,
 ): Promise<DigestRun> {
-  const run: DigestRun = { sent: 0, heldBack: 0, warned: false };
+  const run: DigestRun = { sent: 0, cards: 0, skipped: 0, heldBack: 0, warned: false };
   const mondayKey = digestMondayKey(now);
   const sentKeys = mode === 'cron' ? await metaKeysWithPrefix(db, `digest:${mondayKey}:`) : new Set<string>();
   // Cheap guard first: outside Sunday >= digestHour, or with every day sent, the cron touches nothing else.
@@ -70,13 +85,25 @@ export async function runDigest(
     if (plan.warningKey) await setMeta(db, plan.warningKey, new Date(now).toISOString());
   }
 
+  const maxMessages = (mode === 'cron' ? MAX_MESSAGES_CRON : MAX_MESSAGES_COMMAND) - (plan.warn ? 1 : 0);
+  const cards = planCards(
+    plan.send.map(({ day, items }) => ({ dayKey: day.dayKey, items })),
+    maxMessages,
+  );
   const starred = await starredAmong(
     db,
-    plan.send.flatMap((s) => s.items.map((p) => p.id)),
+    cards.days.flatMap((d) => d.items.map((p) => p.id)),
   );
-  for (const { day, items, markKey } of plan.send) {
-    await sendDayMessage(api, chatId, buildDayMessage(day.dayKey, items, starred, config.window));
+  for (const [i, day] of cards.days.entries()) {
+    await sendMessages(api, chatId, cardDayMessages(day, starred));
+    // Part of the last day: if this line fails, that day stays unmarked and the next hourly run sends it again.
+    if (i === cards.days.length - 1 && cards.skipped > 0) {
+      await api.sendMessage(chatId, skippedLine(cards.skipped));
+      run.skipped = cards.skipped;
+    }
     run.sent++;
+    run.cards += day.items.length;
+    const markKey = plan.send[i]?.markKey;
     if (markKey) await setMeta(db, markKey, new Date(now).toISOString());
   }
   return run;
