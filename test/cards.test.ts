@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCard,
+  CARD_BUTTON_CLOSE,
+  CARD_BUTTON_OPEN,
+  CARD_BUTTON_REMOVE,
+  CARD_BUTTON_SAVE,
   CARD_DESC_MAX_CHARS,
   cardCallbackData,
   cardDayMessages,
+  cardViewAfter,
   dayHeading,
   parseCardCallback,
   planCards,
   skippedLine,
   todayMessages,
 } from '../src/core/cards';
-import { parseStarCallback, parseViewCallback } from '../src/core/messages';
+import { DESC_MAX_CHARS, parseStarCallback, parseViewCallback } from '../src/core/messages';
 import { at, MIN, prog } from './helpers';
 
 const many = (n: number, day = '2026-12-14') =>
@@ -26,15 +31,15 @@ const p = prog({
 });
 
 describe('buildCard', () => {
-  it('has the programme line, the description on the next line and exactly one button', () => {
+  it('short description: the programme line, the whole description and only the star button', () => {
     expect(buildCard(p, false)).toEqual({
       text: '19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)\nOpis.',
-      keyboard: [[{ text: '☆ Spremi u favorite', data: `s:${p.id}` }]],
+      keyboard: [[{ text: '☆ Spremi', data: `s:${p.id}` }]],
       silent: true,
     });
     expect(buildCard(p, true)).toEqual({
       text: '⭐ 19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)\nOpis.',
-      keyboard: [[{ text: '⭐ Spremljeno · ukloni', data: `u:${p.id}` }]],
+      keyboard: [[{ text: '⭐ Ukloni', data: `u:${p.id}` }]],
       silent: true,
     });
   });
@@ -43,8 +48,59 @@ describe('buildCard', () => {
     expect(buildCard({ ...p, desc: ' ', categories: [] }, false).text).toBe('19:30 · HRT 1 · Planet oceana');
   });
 
-  it('keeps a description of exactly the limit whole and cuts a longer one with "…"', () => {
-    const descOf = (desc: string) => buildCard({ ...p, desc }, false).text.split('\n')[1] ?? '';
+  const long = 'riječ '.repeat(30).trim();
+  const HEAD = '19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)';
+
+  it('button labels', () => {
+    expect([CARD_BUTTON_OPEN, CARD_BUTTON_CLOSE, CARD_BUTTON_SAVE, CARD_BUTTON_REMOVE]).toEqual([
+      '📖 Cijeli opis',
+      'Skrati opis',
+      '☆ Spremi',
+      '⭐ Ukloni',
+    ]);
+  });
+
+  it('long description, short view (default): cut, with the open and star buttons in one row', () => {
+    const card = buildCard({ ...p, desc: long }, false);
+    const [head, desc = ''] = card.text.split('\n');
+    expect(head).toBe(HEAD);
+    expect(desc.length).toBeLessThanOrEqual(DESC_MAX_CHARS);
+    expect(desc.endsWith('riječ…')).toBe(true);
+    expect(card.keyboard).toEqual([
+      [
+        { text: CARD_BUTTON_OPEN, data: `o:${p.id}` },
+        { text: CARD_BUTTON_SAVE, data: `s:${p.id}` },
+      ],
+    ]);
+    expect(buildCard({ ...p, desc: long }, false, 'short')).toEqual(card);
+  });
+
+  it('long description, open view: whole, with the close and star buttons in one row', () => {
+    expect(buildCard({ ...p, desc: long }, true, 'full')).toEqual({
+      text: `⭐ ${HEAD}\n${long}`,
+      keyboard: [
+        [
+          { text: CARD_BUTTON_CLOSE, data: `c:${p.id}` },
+          { text: CARD_BUTTON_REMOVE, data: `u:${p.id}` },
+        ],
+      ],
+      silent: true,
+    });
+  });
+
+  it('the description button appears only when the short view cuts something', () => {
+    const buttons = (desc: string, view: 'short' | 'full') =>
+      buildCard({ ...p, desc }, false, view).keyboard.flat().map((b) => b.text);
+    for (const view of ['short', 'full'] as const) {
+      for (const desc of ['', '  ', 'a'.repeat(DESC_MAX_CHARS), `  ${'a'.repeat(DESC_MAX_CHARS)}\n`]) {
+        expect(buttons(desc, view)).toEqual([CARD_BUTTON_SAVE]);
+      }
+      expect(buttons('a'.repeat(DESC_MAX_CHARS + 1), view)).toHaveLength(2);
+    }
+  });
+
+  it('open view: keeps a description of exactly the limit whole and cuts a longer one with "…"', () => {
+    const descOf = (desc: string) => buildCard({ ...p, desc }, false, 'full').text.split('\n')[1] ?? '';
     const exact = 'a'.repeat(CARD_DESC_MAX_CHARS);
     expect(descOf(exact)).toBe(exact);
     const cut = descOf('riječ '.repeat(400));
@@ -60,11 +116,15 @@ describe('card callback data', () => {
     expect(cardCallbackData('unset', p.id)).toBe(`u:${p.id}`);
     expect(parseCardCallback(`s:${p.id}`)).toEqual({ action: 'set', id: p.id });
     expect(parseCardCallback(`u:${p.id}`)).toEqual({ action: 'unset', id: p.id });
+    expect(cardCallbackData('open', p.id)).toBe(`o:${p.id}`);
+    expect(cardCallbackData('close', p.id)).toBe(`c:${p.id}`);
+    expect(parseCardCallback(`o:${p.id}`)).toEqual({ action: 'open', id: p.id });
+    expect(parseCardCallback(`c:${p.id}`)).toEqual({ action: 'close', id: p.id });
   });
 
   it('card and list data never read as each other', () => {
-    for (const data of [`t:${p.id}`, 'x:full', 's:', 'u:', '', 'nope']) expect(parseCardCallback(data)).toBeNull();
-    for (const action of ['set', 'unset'] as const) {
+    for (const data of [`t:${p.id}`, 'x:full', 's:', 'u:', 'o:', 'c:', '', 'nope']) expect(parseCardCallback(data)).toBeNull();
+    for (const action of ['set', 'unset', 'open', 'close'] as const) {
       const data = cardCallbackData(action, p.id);
       expect(parseStarCallback(data)).toBeNull();
       expect(parseViewCallback(data)).toBeNull();
@@ -72,12 +132,38 @@ describe('card callback data', () => {
   });
 
   it('stays within 64 bytes, also for the longest channel id /ingest accepts; a longer id throws', () => {
-    for (const action of ['set', 'unset'] as const) {
+    for (const action of ['set', 'unset', 'open', 'close'] as const) {
       const bytes = (id: string) => new TextEncoder().encode(cardCallbackData(action, id)).length;
       expect(bytes(p.id)).toBeLessThanOrEqual(64);
       expect(bytes(`${'9'.repeat(32)}|2026-12-08T18:30:00.000Z`)).toBeLessThanOrEqual(64);
       expect(() => cardCallbackData(action, 'x'.repeat(63))).toThrow('callback_data too long');
     }
+  });
+});
+
+describe('cardViewAfter', () => {
+  const row = (...data: string[]) => [data.map((callback_data) => ({ text: 'x', callback_data }))];
+
+  it('the description buttons name the view, whatever the message shows', () => {
+    for (const kb of [undefined, row(`o:${p.id}`, `s:${p.id}`), row(`c:${p.id}`, `s:${p.id}`)]) {
+      expect(cardViewAfter('open', kb)).toBe('full');
+      expect(cardViewAfter('close', kb)).toBe('short');
+    }
+  });
+
+  it('a star tap keeps the view; one-button cards and messages without a keyboard are short', () => {
+    for (const action of ['set', 'unset'] as const) {
+      expect(cardViewAfter(action, row(`c:${p.id}`, `s:${p.id}`))).toBe('full');
+      expect(cardViewAfter(action, row(`o:${p.id}`, `s:${p.id}`))).toBe('short');
+      expect(cardViewAfter(action, row(`s:${p.id}`))).toBe('short');
+      expect(cardViewAfter(action, undefined)).toBe('short');
+    }
+  });
+
+  it('reads callback_data, never the label', () => {
+    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_CLOSE, callback_data: `o:${p.id}` }]])).toBe('short');
+    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_OPEN, callback_data: `c:${p.id}` }]])).toBe('full');
+    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_CLOSE }]])).toBe('short');
   });
 });
 

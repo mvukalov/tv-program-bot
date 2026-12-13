@@ -83,7 +83,8 @@ export function parseViewCallback(data: string): DayView | null {
   }
 }
 
-const callbackDataOf = (b: object): string =>
+/** callback_data of an inline button as Telegram sends it back; "" when it has none. */
+export const callbackDataOf = (b: object): string =>
   'callback_data' in b && typeof b.callback_data === 'string' ? b.callback_data : '';
 
 /**
@@ -288,7 +289,7 @@ export const TEXT = {
     `⚠️ Maknuto iz rasporeda: ${p.title} (${p.channel}, ${formatTime(p.start)}). Zvjezdica je uklonjena.`,
   start:
     'Bok! Svake nedjelje u 19 h šaljem dokumentarce s HRT 1, 2 i 3 za radne dane (16–24 h). ' +
-    `Tapni ${UNSTARRED_MARKER} Spremi u favorite kod onih koje želiš gledati.\n\n` +
+    `Tapni ${UNSTARRED_MARKER} Spremi kod onih koje želiš gledati.\n\n` +
     '/danas – današnji dokumentarci koji tek dolaze\n' +
     '/tjedan – tvoje označene emisije koje tek dolaze\n' +
     '/digest – pregled za sljedećih 5 radnih dana, odmah\n\n' +

@@ -8,6 +8,7 @@ import {
   UNSTARRED_MARKER,
 } from '../src/core/messages';
 import { decideCardTap, toggleStar } from '../src/core/stars';
+import type { CardAction } from '../src/core/cards';
 import { at, prog } from './helpers';
 
 const now = at('2026-12-08T12:00:00Z');
@@ -48,7 +49,7 @@ describe('toggleStar', () => {
 describe('decideCardTap', () => {
   const future = { start: now + 1 };
   const started = { start: now };
-  const decide = (action: 'set' | 'unset', isStarred: boolean, programme: { start: number } | null = future) =>
+  const decide = (action: CardAction, isStarred: boolean, programme: { start: number } | null = future) =>
     decideCardTap({ action, programme, isStarred, now });
 
   it('does what the button says and writes only when the state changes', () => {
@@ -69,6 +70,16 @@ describe('decideCardTap', () => {
     expect(decide('set', true, null)).toEqual({ action: 'missing' });
     expect(decide('unset', false, null)).toEqual({ action: 'missing' });
     expect(decide('unset', true, null)).toEqual({ action: 'unset', write: true });
+  });
+
+  it('description buttons never write: allowed while the programme exists, also after the start', () => {
+    for (const action of ['open', 'close'] as const) {
+      for (const isStarred of [true, false]) {
+        expect(decide(action, isStarred)).toEqual({ action });
+        expect(decide(action, isStarred, started)).toEqual({ action });
+        expect(decide(action, isStarred, null)).toEqual({ action: 'missing' });
+      }
+    }
   });
 });
 

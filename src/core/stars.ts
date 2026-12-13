@@ -25,6 +25,9 @@ export function toggleStar(input: { programme: { start: number } | null; isStarr
 export type CardDecision =
   | { action: 'set'; write: boolean }
   | { action: 'unset'; write: boolean }
+  /** Description button: only the view changes, also after the start. */
+  | { action: 'open' }
+  | { action: 'close' }
   | { action: 'missing' }
   | { action: 'started' };
 
@@ -41,6 +44,7 @@ export function decideCardTap(input: {
   const { action, programme, isStarred, now } = input;
   if (action === 'unset' && isStarred) return { action: 'unset', write: true };
   if (programme === null) return { action: 'missing' };
+  if (action === 'open' || action === 'close') return { action };
   if (action === 'unset') return { action: 'unset', write: false };
   if (isStarred) return { action: 'set', write: false };
   return programme.start <= now ? { action: 'started' } : { action: 'set', write: true };
