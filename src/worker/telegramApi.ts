@@ -48,12 +48,16 @@ const ResponseSchema = z.object({
 });
 
 export interface TelegramClient {
-  /** `silent`: delivered without a sound (disable_notification). */
+  /**
+   * `silent`: delivered without a sound (disable_notification). `html`: the text is Telegram HTML (parse_mode), the
+   * caller has escaped it; without it the text is plain.
+   */
   sendMessage(
     chatId: number,
     text: string,
     replyMarkup?: InlineKeyboardMarkup | ReplyKeyboardMarkup,
     silent?: boolean,
+    html?: boolean,
   ): Promise<void>;
   editMessageText(chatId: number, messageId: number, text: string, replyMarkup?: InlineKeyboardMarkup): Promise<void>;
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void>;
@@ -91,12 +95,13 @@ export function telegramClient(token: string, fetchFn: FetchLike = fetch): Teleg
   }
 
   return {
-    sendMessage: (chatId, text, replyMarkup, silent = false) =>
+    sendMessage: (chatId, text, replyMarkup, silent = false, html = false) =>
       call('sendMessage', {
         chat_id: chatId,
         text,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
         ...(silent ? { disable_notification: true } : {}),
+        ...(html ? { parse_mode: 'HTML' } : {}),
       }),
     editMessageText: (chatId, messageId, text, replyMarkup) =>
       call('editMessageText', {

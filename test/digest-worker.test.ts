@@ -37,6 +37,7 @@ interface Sent {
   text: string;
   markup: unknown;
   silent: boolean;
+  html: boolean;
 }
 
 /** SQLite D1 with the programmes and a fresh ingest, plus an API that can fail at the n-th message (1-based). */
@@ -47,9 +48,9 @@ async function setup(programmes: readonly Programme[], ingestAt = now - HOUR) {
   const sent: Sent[] = [];
   const state = { failAt: 0 };
   const api: TelegramClient = {
-    sendMessage: async (_chat, text, markup, silent = false) => {
+    sendMessage: async (_chat, text, markup, silent = false, html = false) => {
       if (state.failAt === sent.length + 1) throw new Error('429');
-      sent.push({ text, markup, silent });
+      sent.push({ text, markup, silent, html });
     },
     editMessageText: async () => {},
     answerCallbackQuery: async () => {},
@@ -60,27 +61,38 @@ async function setup(programmes: readonly Programme[], ingestAt = now - HOUR) {
 
 describe('runDigest cards', () => {
   for (const mode of ['cron', 'force'] as const) {
-    it(`${mode}: each day is a heading and silent cards; an empty day is one line with its name`, async () => {
+    it(`${mode}: each day is a heading and silent cards; an empty day is only a heading`, async () => {
       const monday = onDay(14, 2);
       const t = await setup(monday);
       await addStar(t.db, monday[1]!.id, now);
       const run = await runDigest(t.api, t.db, config, 42, now, mode);
       expect(run).toEqual({ sent: 5, cards: 2, skipped: 0, heldBack: 0, warned: false });
       expect(t.sent.map((m) => m.text)).toEqual([
-        '📺 Ponedjeljak, 14. 12. · 2 dokumentarca',
+        '<b>📺 PONEDJELJAK, 14. 12.</b>\n2 dokumentarca · 16–24 h',
         buildCard(monday[0]!, false).text,
         buildCard(monday[1]!, true).text,
-        '📺 Utorak, 15. 12. · Nema dokumentaraca.',
-        '📺 Srijeda, 16. 12. · Nema dokumentaraca.',
-        '📺 Četvrtak, 17. 12. · Nema dokumentaraca.',
-        '📺 Petak, 18. 12. · Nema dokumentaraca.',
+        '<b>📺 UTORAK, 15. 12.</b>\nNema dokumentaraca · 16–24 h',
+        '<b>📺 SRIJEDA, 16. 12.</b>\nNema dokumentaraca · 16–24 h',
+        '<b>📺 ČETVRTAK, 17. 12.</b>\nNema dokumentaraca · 16–24 h',
+        '<b>📺 PETAK, 18. 12.</b>\nNema dokumentaraca · 16–24 h',
       ]);
       expect(t.sent.map((m) => m.silent)).toEqual([false, true, true, false, false, false, false]);
+      expect(t.sent.map((m) => m.html)).toEqual([true, false, false, true, true, true, true]);
       expect(t.sent[1]?.markup).toEqual({
-        inline_keyboard: [[{ text: '☆ Spremi', callback_data: `s:${monday[0]!.id}` }]],
+        inline_keyboard: [
+          [
+            { text: '📖 Opis', callback_data: `o:${monday[0]!.id}` },
+            { text: '☆ Spremi', callback_data: `s:${monday[0]!.id}` },
+          ],
+        ],
       });
       expect(t.sent[2]?.markup).toEqual({
-        inline_keyboard: [[{ text: '⭐ Ukloni', callback_data: `u:${monday[1]!.id}` }]],
+        inline_keyboard: [
+          [
+            { text: '📖 Opis', callback_data: `o:${monday[1]!.id}` },
+            { text: '⭐ Ukloni', callback_data: `u:${monday[1]!.id}` },
+          ],
+        ],
       });
       expect(await t.marked()).toEqual(mode === 'cron' ? KEYS : []);
     });
@@ -92,8 +104,9 @@ describe('runDigest cards', () => {
       const run = await runDigest(t.api, t.db, config, 42, now, mode);
       expect(t.sent).toHaveLength(cap);
       expect(run).toMatchObject({ sent: 5, cards: cap - 6, skipped: 50 - (cap - 6) });
+      expect(t.sent.at(-1)?.html).toBe(false);
       expect(t.sent.at(-1)?.text).toMatch(new RegExp(`^Još ${run.skipped} emisij.*/danas`));
-      expect(t.sent.filter((m) => m.text.startsWith('📺'))).toHaveLength(5);
+      expect(t.sent.filter((m) => m.html)).toHaveLength(5);
       // The cut is final: every day is marked, so the next hour sends nothing.
       if (mode === 'cron') {
         expect(await t.marked()).toEqual(KEYS);
@@ -107,7 +120,7 @@ describe('runDigest cards', () => {
     const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)), now - 48 * HOUR);
     const run = await runDigest(t.api, t.db, config, 42, now, 'cron');
     expect(run.warned).toBe(true);
-    expect(t.sent[0]?.text).toBe(TEXT.staleData);
+    expect(t.sent[0]).toMatchObject({ text: TEXT.staleData, html: false });
     expect(t.sent).toHaveLength(MAX_MESSAGES_CRON);
   });
 
@@ -140,7 +153,7 @@ describe('runDigest cards', () => {
     t.sent.length = 0;
     const run = await runDigest(t.api, t.db, config, 42, now + HOUR, 'cron');
     expect(run).toMatchObject({ sent: 4, cards: 4 });
-    expect(t.sent[0]?.text).toBe('📺 Utorak, 15. 12. · 3 dokumentarca');
+    expect(t.sent[0]?.text).toBe('<b>📺 UTORAK, 15. 12.</b>\n3 dokumentarca · 16–24 h');
     expect(t.sent.some((m) => m.text.includes('D14-'))).toBe(false);
     expect(await t.marked()).toEqual(KEYS);
   });

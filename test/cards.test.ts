@@ -10,14 +10,16 @@ import {
   cardDayMessages,
   cardViewAfter,
   dayHeading,
+  escapeHtml,
   parseCardCallback,
   planCards,
   skippedLine,
   todayMessages,
 } from '../src/core/cards';
-import { DESC_MAX_CHARS, parseStarCallback, parseViewCallback } from '../src/core/messages';
+import { parseStarCallback, parseViewCallback } from '../src/core/messages';
 import { at, MIN, prog } from './helpers';
 
+const WINDOW = { startHour: 16, endHour: 24 };
 const many = (n: number, day = '2026-12-14') =>
   Array.from({ length: n }, (_, i) =>
     prog({ start: new Date(at(`${day}T15:00:00Z`) + i * 5 * MIN).toISOString(), title: `D${i + 1}` }),
@@ -31,53 +33,36 @@ const p = prog({
 });
 
 describe('buildCard', () => {
-  it('short description: the programme line, the whole description and only the star button', () => {
-    expect(buildCard(p, false)).toEqual({
-      text: '19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)\nOpis.',
-      keyboard: [[{ text: '☆ Spremi', data: `s:${p.id}` }]],
-      silent: true,
-    });
-    expect(buildCard(p, true)).toEqual({
-      text: '⭐ 19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)\nOpis.',
-      keyboard: [[{ text: '⭐ Ukloni', data: `u:${p.id}` }]],
-      silent: true,
-    });
-  });
-
-  it('is a single line without a description', () => {
-    expect(buildCard({ ...p, desc: ' ', categories: [] }, false).text).toBe('19:30 · HRT 1 · Planet oceana');
-  });
-
-  const long = 'riječ '.repeat(30).trim();
   const HEAD = '19:30 · HRT 1 · Planet oceana (Dokumentarni, Priroda)';
 
   it('button labels', () => {
     expect([CARD_BUTTON_OPEN, CARD_BUTTON_CLOSE, CARD_BUTTON_SAVE, CARD_BUTTON_REMOVE]).toEqual([
-      '📖 Cijeli opis',
-      'Skrati opis',
+      '📖 Opis',
+      'Sakrij opis',
       '☆ Spremi',
       '⭐ Ukloni',
     ]);
   });
 
-  it('long description, short view (default): cut, with the open and star buttons in one row', () => {
-    const card = buildCard({ ...p, desc: long }, false);
-    const [head, desc = ''] = card.text.split('\n');
-    expect(head).toBe(HEAD);
-    expect(desc.length).toBeLessThanOrEqual(DESC_MAX_CHARS);
-    expect(desc.endsWith('riječ…')).toBe(true);
-    expect(card.keyboard).toEqual([
-      [
-        { text: CARD_BUTTON_OPEN, data: `o:${p.id}` },
-        { text: CARD_BUTTON_SAVE, data: `s:${p.id}` },
+  it('closed (default): the programme line only, with the open and star buttons in one row', () => {
+    const closed = {
+      text: HEAD,
+      keyboard: [
+        [
+          { text: CARD_BUTTON_OPEN, data: `o:${p.id}` },
+          { text: CARD_BUTTON_SAVE, data: `s:${p.id}` },
+        ],
       ],
-    ]);
-    expect(buildCard({ ...p, desc: long }, false, 'short')).toEqual(card);
+      silent: true,
+      html: false,
+    };
+    expect(buildCard(p, false)).toEqual(closed);
+    expect(buildCard(p, false, 'closed')).toEqual(closed);
   });
 
-  it('long description, open view: whole, with the close and star buttons in one row', () => {
-    expect(buildCard({ ...p, desc: long }, true, 'full')).toEqual({
-      text: `⭐ ${HEAD}\n${long}`,
+  it('open: the whole description on the next line, with the close and star buttons in one row', () => {
+    expect(buildCard(p, true, 'open')).toEqual({
+      text: `⭐ ${HEAD}\nOpis.`,
       keyboard: [
         [
           { text: CARD_BUTTON_CLOSE, data: `c:${p.id}` },
@@ -85,28 +70,35 @@ describe('buildCard', () => {
         ],
       ],
       silent: true,
+      html: false,
     });
   });
 
-  it('the description button appears only when the short view cuts something', () => {
-    const buttons = (desc: string, view: 'short' | 'full') =>
-      buildCard({ ...p, desc }, false, view).keyboard.flat().map((b) => b.text);
-    for (const view of ['short', 'full'] as const) {
-      for (const desc of ['', '  ', 'a'.repeat(DESC_MAX_CHARS), `  ${'a'.repeat(DESC_MAX_CHARS)}\n`]) {
-        expect(buttons(desc, view)).toEqual([CARD_BUTTON_SAVE]);
+  it('without a description (also whitespace only): one line and only the star button, in both views', () => {
+    for (const view of ['closed', 'open'] as const) {
+      for (const desc of ['', ' ', ' \n\t ']) {
+        const card = buildCard({ ...p, desc, categories: [] }, false, view);
+        expect(card.text).toBe('19:30 · HRT 1 · Planet oceana');
+        expect(card.keyboard).toEqual([[{ text: CARD_BUTTON_SAVE, data: `s:${p.id}` }]]);
       }
-      expect(buttons('a'.repeat(DESC_MAX_CHARS + 1), view)).toHaveLength(2);
     }
   });
 
-  it('open view: keeps a description of exactly the limit whole and cuts a longer one with "…"', () => {
-    const descOf = (desc: string) => buildCard({ ...p, desc }, false, 'full').text.split('\n')[1] ?? '';
+  it('open: keeps a description of exactly the limit whole and cuts a longer one with "…"', () => {
+    const descOf = (desc: string) => buildCard({ ...p, desc }, false, 'open').text.split('\n')[1] ?? '';
     const exact = 'a'.repeat(CARD_DESC_MAX_CHARS);
     expect(descOf(exact)).toBe(exact);
     const cut = descOf('riječ '.repeat(400));
     expect(cut.length).toBeLessThanOrEqual(CARD_DESC_MAX_CHARS);
     expect(cut.length).toBeGreaterThan(CARD_DESC_MAX_CHARS - 10);
     expect(cut.endsWith('riječ…')).toBe(true);
+  });
+
+  it('is plain text: special characters are not escaped', () => {
+    const card = buildCard({ ...p, title: 'Rock & <Roll>', desc: 'a < b & c' }, false, 'open');
+    expect(card.html).toBe(false);
+    expect(card.text).toContain('Rock & <Roll>');
+    expect(card.text.endsWith('\na < b & c')).toBe(true);
   });
 });
 
@@ -146,39 +138,54 @@ describe('cardViewAfter', () => {
 
   it('the description buttons name the view, whatever the message shows', () => {
     for (const kb of [undefined, row(`o:${p.id}`, `s:${p.id}`), row(`c:${p.id}`, `s:${p.id}`)]) {
-      expect(cardViewAfter('open', kb)).toBe('full');
-      expect(cardViewAfter('close', kb)).toBe('short');
+      expect(cardViewAfter('open', kb)).toBe('open');
+      expect(cardViewAfter('close', kb)).toBe('closed');
     }
   });
 
-  it('a star tap keeps the view; one-button cards and messages without a keyboard are short', () => {
+  it('a star tap keeps the view; one-button cards and messages without a keyboard are closed', () => {
     for (const action of ['set', 'unset'] as const) {
-      expect(cardViewAfter(action, row(`c:${p.id}`, `s:${p.id}`))).toBe('full');
-      expect(cardViewAfter(action, row(`o:${p.id}`, `s:${p.id}`))).toBe('short');
-      expect(cardViewAfter(action, row(`s:${p.id}`))).toBe('short');
-      expect(cardViewAfter(action, undefined)).toBe('short');
+      expect(cardViewAfter(action, row(`c:${p.id}`, `s:${p.id}`))).toBe('open');
+      expect(cardViewAfter(action, row(`o:${p.id}`, `s:${p.id}`))).toBe('closed');
+      expect(cardViewAfter(action, row(`s:${p.id}`))).toBe('closed');
+      expect(cardViewAfter(action, undefined)).toBe('closed');
     }
   });
 
   it('reads callback_data, never the label', () => {
-    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_CLOSE, callback_data: `o:${p.id}` }]])).toBe('short');
-    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_OPEN, callback_data: `c:${p.id}` }]])).toBe('full');
-    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_CLOSE }]])).toBe('short');
+    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_CLOSE, callback_data: `o:${p.id}` }]])).toBe('closed');
+    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_OPEN, callback_data: `c:${p.id}` }]])).toBe('open');
+    expect(cardViewAfter('set', [[{ text: CARD_BUTTON_CLOSE }]])).toBe('closed');
   });
 });
 
 describe('texts', () => {
-  it('heading: day, date and the right plural; empty day names the day', () => {
-    const counts = [1, 2, 4, 5, 11, 21].map((n) => dayHeading('2026-12-15', n));
-    expect(counts).toEqual([
-      '📺 Utorak, 15. 12. · 1 dokumentarac',
-      '📺 Utorak, 15. 12. · 2 dokumentarca',
-      '📺 Utorak, 15. 12. · 4 dokumentarca',
-      '📺 Utorak, 15. 12. · 5 dokumentaraca',
-      '📺 Utorak, 15. 12. · 11 dokumentaraca',
-      '📺 Utorak, 15. 12. · 21 dokumentarac',
+  it('heading: bold upper case day and date, then the count with the right plural and the hours', () => {
+    const second = (n: number) => dayHeading('2026-12-15', n, WINDOW).split('\n')[1];
+    expect(dayHeading('2026-12-15', 5, WINDOW)).toBe('<b>📺 UTORAK, 15. 12.</b>\n5 dokumentaraca · 16–24 h');
+    expect([1, 2, 4, 11, 21].map(second)).toEqual([
+      '1 dokumentarac · 16–24 h',
+      '2 dokumentarca · 16–24 h',
+      '4 dokumentarca · 16–24 h',
+      '11 dokumentaraca · 16–24 h',
+      '21 dokumentarac · 16–24 h',
     ]);
-    expect(dayHeading('2026-12-15', 0)).toBe('📺 Utorak, 15. 12. · Nema dokumentaraca.');
+    expect(dayHeading('2026-12-17', 0, WINDOW)).toBe('<b>📺 ČETVRTAK, 17. 12.</b>\nNema dokumentaraca · 16–24 h');
+    expect(dayHeading('2026-12-15', 1, { startHour: 18, endHour: 22 })).toContain('\n1 dokumentarac · 18–22 h');
+  });
+
+  it('escapes HTML, the ampersand first, and leaves Croatian letters and emoji alone', () => {
+    expect(escapeHtml('a & b < c > d')).toBe('a &amp; b &lt; c &gt; d');
+    expect(escapeHtml('<b>&lt;</b>')).toBe('&lt;b&gt;&amp;lt;&lt;/b&gt;');
+    expect(escapeHtml('📺 ČETVRTAK, 17. 12. · 16–24 h')).toBe('📺 ČETVRTAK, 17. 12. · 16–24 h');
+  });
+
+  it('the heading has no markup besides the one bold tag', () => {
+    for (let day = 14; day <= 20; day++) {
+      const heading = dayHeading(`2026-12-${day}`, day, WINDOW);
+      expect(heading.match(/<[^>]*>/g)).toEqual(['<b>', '</b>']);
+      expect(heading.replace(/<\/?b>/g, '')).not.toMatch(/[<>&]/);
+    }
   });
 
   it('skipped line inside /danas has the count only', () => {
@@ -232,16 +239,23 @@ describe('planCards', () => {
 describe('day messages', () => {
   it('heading with sound and without a button, then silent cards in order, starred ones marked', () => {
     const items = many(3);
-    const [heading, ...cards] = cardDayMessages({ dayKey: '2026-12-14', items, total: 3 }, new Set([items[1]!.id]));
-    expect(heading).toEqual({ text: '📺 Ponedjeljak, 14. 12. · 3 dokumentarca', keyboard: [], silent: false });
+    const [heading, ...cards] = cardDayMessages({ dayKey: '2026-12-14', items, total: 3 }, new Set([items[1]!.id]), WINDOW);
+    expect(heading).toEqual({
+      text: '<b>📺 PONEDJELJAK, 14. 12.</b>\n3 dokumentarca · 16–24 h',
+      keyboard: [],
+      silent: false,
+      html: true,
+    });
     expect(cards).toEqual([buildCard(items[0]!, false), buildCard(items[1]!, true), buildCard(items[2]!, false)]);
   });
 
-  it('empty day: one line, with the day in the digest and without it in /danas', () => {
+  it('empty day: a heading in the digest, one plain line in /danas', () => {
     const plan = planCards([{ dayKey: '2026-12-14', items: [] }], 45);
-    expect(cardDayMessages(plan.days[0]!, new Set()).map((m) => m.text)).toEqual([
-      '📺 Ponedjeljak, 14. 12. · Nema dokumentaraca.',
+    expect(cardDayMessages(plan.days[0]!, new Set(), WINDOW).map((m) => m.text)).toEqual([
+      '<b>📺 PONEDJELJAK, 14. 12.</b>\nNema dokumentaraca · 16–24 h',
     ]);
-    expect(todayMessages(plan, new Set())).toEqual([{ text: 'Nema dokumentaraca.', keyboard: [], silent: false }]);
+    expect(todayMessages(plan, new Set(), WINDOW)).toEqual([
+      { text: 'Nema dokumentaraca.', keyboard: [], silent: false, html: false },
+    ]);
   });
 });
