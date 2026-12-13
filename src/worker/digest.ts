@@ -26,8 +26,8 @@ export async function sendMessages(
   chatId: number,
   messages: readonly OutgoingMessage[],
 ): Promise<void> {
-  for (const { text, keyboard, silent } of messages) {
-    await api.sendMessage(chatId, text, keyboard.length > 0 ? toInlineKeyboard(keyboard) : undefined, silent);
+  for (const { text, keyboard, silent, html } of messages) {
+    await api.sendMessage(chatId, text, keyboard.length > 0 ? toInlineKeyboard(keyboard) : undefined, silent, html);
   }
 }
 
@@ -95,7 +95,7 @@ export async function runDigest(
     cards.days.flatMap((d) => d.items.map((p) => p.id)),
   );
   for (const [i, day] of cards.days.entries()) {
-    await sendMessages(api, chatId, cardDayMessages(day, starred));
+    await sendMessages(api, chatId, cardDayMessages(day, starred, config.window));
     // Part of the last day: if this line fails, that day stays unmarked and the next hourly run sends it again.
     if (i === cards.days.length - 1 && cards.skipped > 0) {
       await api.sendMessage(chatId, skippedLine(cards.skipped, 'digest'));

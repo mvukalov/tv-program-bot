@@ -1,33 +1,32 @@
 import {
   callbackDataOf,
   croatianPlural,
-  DESC_MAX_CHARS,
   programmeCallbackData,
   STARRED_MARKER,
   truncate,
   UNSTARRED_MARKER,
-  type DayView,
   type KeyboardButton,
 } from './messages';
+import type { DigestWindow } from './digest';
 import { formatDayHeader, formatTime } from './time';
 import type { Programme } from './types';
 
 /**
- * Programme cards: every programme is its own message with a star button and, when the short view cuts the description,
- * a button that opens or closes it. A day is a heading message followed by its
+ * Programme cards: every programme is its own message with a star button and, when it has a description, a button that
+ * shows or hides it. A day is a heading message followed by its
  * cards. List messages (buildDayMessage) are no longer sent, only redrawn when an old one is tapped.
  */
 
-/** The open view shows descriptions whole up to this many characters ("…" included); the short view DESC_MAX_CHARS. */
+/** An open card shows the description whole up to this many characters ("…" included). */
 export const CARD_DESC_MAX_CHARS = 1500;
 /** Card button of an unstarred programme. */
 export const CARD_BUTTON_SAVE = `${UNSTARRED_MARKER} Spremi`;
 /** Card button of a starred programme. */
 export const CARD_BUTTON_REMOVE = `${STARRED_MARKER} Ukloni`;
-/** Card button that opens the whole description. */
-export const CARD_BUTTON_OPEN = '📖 Cijeli opis';
-/** Card button that goes back to the short description. */
-export const CARD_BUTTON_CLOSE = 'Skrati opis';
+/** Card button that shows the description. */
+export const CARD_BUTTON_OPEN = '📖 Opis';
+/** Card button that hides it again. */
+export const CARD_BUTTON_CLOSE = 'Sakrij opis';
 /** Cards arrive without a sound (disable_notification); day headings keep it. */
 export const CARD_SILENT = true;
 
@@ -39,36 +38,40 @@ export const CARD_SILENT = true;
 export const MAX_MESSAGES_COMMAND = 45;
 export const MAX_MESSAGES_CRON = 40;
 
-const NO_PROGRAMMES = 'Nema dokumentaraca.';
+const NO_PROGRAMMES = 'Nema dokumentaraca';
+
+/** How a card is shown: the programme line only, or with the description below it. */
+export type CardView = 'closed' | 'open';
 
 export interface OutgoingMessage {
   text: string;
   /** Empty: no keyboard. */
   keyboard: KeyboardButton[][];
   silent: boolean;
+  /** The text is Telegram HTML (parse_mode), with every inserted value escaped. Only day headings; others are plain. */
+  html: boolean;
 }
 
 /**
- * "[⭐ ]19:30 · HRT 1 · Title (genres)" and the description on the next line. One row of buttons: the description
- * button, only when the short view cuts the description, then the star button.
+ * "[⭐ ]19:30 · HRT 1 · Title (genres)"; an open card has the description on the next line. One row of buttons: the
+ * description button, only when there is a description, then the star button.
  */
-export function buildCard(p: Programme, starred: boolean, view: DayView = 'short'): OutgoingMessage {
+export function buildCard(p: Programme, starred: boolean, view: CardView = 'closed'): OutgoingMessage {
   const genres = p.categories.length > 0 ? ` (${p.categories.join(', ')})` : '';
   const head = `${starred ? `${STARRED_MARKER} ` : ''}${formatTime(p.start)} · ${p.channel} · ${p.title}${genres}`;
-  const full = truncate(p.desc, CARD_DESC_MAX_CHARS);
-  const short = truncate(p.desc, DESC_MAX_CHARS);
-  const desc = view === 'full' ? full : short;
+  const desc = truncate(p.desc, CARD_DESC_MAX_CHARS);
   const starButton = starred
     ? { text: CARD_BUTTON_REMOVE, data: cardCallbackData('unset', p.id) }
     : { text: CARD_BUTTON_SAVE, data: cardCallbackData('set', p.id) };
   const descButton =
-    view === 'full'
+    view === 'open'
       ? { text: CARD_BUTTON_CLOSE, data: cardCallbackData('close', p.id) }
       : { text: CARD_BUTTON_OPEN, data: cardCallbackData('open', p.id) };
   return {
-    text: desc ? `${head}\n${desc}` : head,
-    keyboard: [full === short ? [starButton] : [descButton, starButton]],
+    text: view === 'open' && desc ? `${head}\n${desc}` : head,
+    keyboard: [desc ? [descButton, starButton] : [starButton]],
     silent: CARD_SILENT,
+    html: false,
   };
 }
 
@@ -94,23 +97,23 @@ export function parseCardCallback(data: string): { action: CardAction; id: strin
 
 /**
  * The view a card is redrawn in after a tap. The description buttons name it; a star tap keeps the current one: open
- * when the message has a "close" button (read from callback_data, never from labels), short otherwise (also for cards
+ * when the message has a "close" button (read from callback_data, never from labels), closed otherwise (also for cards
  * from before the description button and for messages without a keyboard).
  */
 export function cardViewAfter(
   action: CardAction,
   keyboard: ReadonlyArray<ReadonlyArray<object>> | undefined,
-): DayView {
+): CardView {
   switch (action) {
     case 'open':
-      return 'full';
+      return 'open';
     case 'close':
-      return 'short';
+      return 'closed';
     case 'set':
     case 'unset':
       return (keyboard ?? []).flat().some((b) => parseCardCallback(callbackDataOf(b))?.action === 'close')
-        ? 'full'
-        : 'short';
+        ? 'open'
+        : 'closed';
     default: {
       const unreachable: never = action;
       throw new Error(`unknown card action ${String(unreachable)}`);
@@ -118,11 +121,19 @@ export function cardViewAfter(
   }
 }
 
-/** "📺 Utorak, 15. 12. · 3 dokumentarca", or "… · Nema dokumentaraca." for an empty day. */
-export function dayHeading(dayKey: string, count: number): string {
+/** Escapes text for Telegram's HTML parse mode (text between tags, not attribute values). */
+export const escapeHtml = (text: string): string =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * The day heading as Telegram HTML: "<b>📺 UTORAK, 15. 12.</b>" and, on the next line, "3 dokumentarca · 16–24 h", or
+ * "Nema dokumentaraca · 16–24 h" for an empty day.
+ */
+export function dayHeading(dayKey: string, count: number, window: DigestWindow): string {
   const rest =
     count === 0 ? NO_PROGRAMMES : `${count} ${croatianPlural(count, 'dokumentarac', 'dokumentarca', 'dokumentaraca')}`;
-  return `📺 ${formatDayHeader(dayKey)} · ${rest}`;
+  const title = `📺 ${formatDayHeader(dayKey).toUpperCase()}`;
+  return `<b>${escapeHtml(title)}</b>\n${escapeHtml(`${rest} · ${window.startHour}–${window.endHour} h`)}`;
 }
 
 /** The last message of a run that hit its cap. The digest adds when /danas helps; inside /danas that says nothing. */
@@ -169,16 +180,26 @@ export function planCards(days: readonly CardDay[], maxMessages: number): CardPl
 }
 
 /** The messages of one planned day: heading, then its cards in start order. */
-export function cardDayMessages(day: PlannedCardDay, starred: ReadonlySet<string>): OutgoingMessage[] {
+export function cardDayMessages(
+  day: PlannedCardDay,
+  starred: ReadonlySet<string>,
+  window: DigestWindow,
+): OutgoingMessage[] {
   return [
-    { text: dayHeading(day.dayKey, day.total), keyboard: [], silent: false },
+    { text: dayHeading(day.dayKey, day.total, window), keyboard: [], silent: false, html: true },
     ...day.items.map((p) => buildCard(p, starred.has(p.id))),
   ];
 }
 
 /** /danas: like a digest day, but an empty day is just "Nema dokumentaraca." (the day is obvious). */
-export function todayMessages(plan: CardPlan, starred: ReadonlySet<string>): OutgoingMessage[] {
+export function todayMessages(
+  plan: CardPlan,
+  starred: ReadonlySet<string>,
+  window: DigestWindow,
+): OutgoingMessage[] {
   return plan.days.flatMap((day) =>
-    day.total === 0 ? [{ text: NO_PROGRAMMES, keyboard: [], silent: false }] : cardDayMessages(day, starred),
+    day.total === 0
+      ? [{ text: `${NO_PROGRAMMES}.`, keyboard: [], silent: false, html: false }]
+      : cardDayMessages(day, starred, window),
   );
 }

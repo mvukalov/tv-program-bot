@@ -121,7 +121,7 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
         plan.days.flatMap((d) => d.items.map((p) => p.id)),
       );
       console.log(`telegram: /danas items=${items.length} skipped=${plan.skipped}`);
-      await sendMessages(api, chatId, todayMessages(plan, starred));
+      await sendMessages(api, chatId, todayMessages(plan, starred, config.window));
       if (plan.skipped > 0) await api.sendMessage(chatId, skippedLine(plan.skipped, 'danas'));
       return;
     }
