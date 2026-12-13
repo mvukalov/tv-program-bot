@@ -1,5 +1,6 @@
 import {
   buildCard,
+  cardViewAfter,
   MAX_MESSAGES_COMMAND,
   parseCardCallback,
   planCards,
@@ -143,46 +144,55 @@ async function handleCommand(command: Command, chatId: number, { db, config, api
 }
 
 /**
- * Card button ("s:" / "u:"): sets or removes the star as the button says, then redraws the card to the state in D1,
- * so a stale card corrects itself. The callback query is always answered, even on errors.
+ * Card button: sets or removes the star ("s:" / "u:") or opens or closes the description ("o:" / "c:") as the button
+ * says, then redraws the card to the star state in D1, so a stale card corrects itself (also when saving is refused
+ * because the programme started). The callback query is always answered, even on errors; "o:" / "c:" without a toast.
  */
 async function onCardTap(
   route: Extract<Route, { kind: 'star' }>,
   { action, id }: { action: CardAction; id: string },
   { db, api }: TelegramDeps,
 ): Promise<void> {
-  let toast: string = TEXT.error;
+  let toast: string | undefined = TEXT.error;
   let outcome = 'error';
   try {
     const now = Date.now();
     const [programmes, starred] = await Promise.all([programmesByIds(db, [id]), starredAmong(db, [id])]);
     const programme = programmes[0] ?? null;
-    const decision = decideCardTap({ action, programme, isStarred: starred.has(id), now });
+    let isStarred = starred.has(id);
+    const decision = decideCardTap({ action, programme, isStarred, now });
     switch (decision.action) {
       case 'missing':
         outcome = 'missing';
         toast = TEXT.programmeMissing;
         return;
       case 'started':
-        outcome = 'started';
         toast = TEXT.programmeStarted;
-        return;
+        break;
       case 'set':
         if (decision.write) await addStar(db, id, now);
+        isStarred = true;
         toast = TEXT.starAdded;
         break;
       case 'unset':
         if (decision.write) await removeStar(db, id);
+        isStarred = false;
         toast = TEXT.starRemoved;
+        break;
+      case 'open':
+      case 'close':
+        // The redraw below is the whole effect: the error toast stays until it succeeds.
         break;
       default: {
         const unreachable: never = decision;
         throw new Error(`unknown card decision ${JSON.stringify(unreachable)}`);
       }
     }
-    outcome = `${decision.action}${decision.write ? '' : ' (no change)'}`;
-    if (programme === null || route.message === null) return;
-    await editMessage(api, route.message, buildCard(programme, decision.action === 'set'));
+    outcome = `${decision.action}${'write' in decision && !decision.write ? ' (no change)' : ''}`;
+    if (programme !== null && route.message !== null) {
+      await editMessage(api, route.message, buildCard(programme, isStarred, cardViewAfter(action, route.message.keyboard)));
+    }
+    if (decision.action === 'open' || decision.action === 'close') toast = undefined;
   } finally {
     console.log(`telegram: card ${outcome}`);
     await api.answerCallbackQuery(route.callbackQueryId, toast);

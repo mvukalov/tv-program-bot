@@ -1,25 +1,33 @@
 import {
+  callbackDataOf,
   croatianPlural,
+  DESC_MAX_CHARS,
   programmeCallbackData,
   STARRED_MARKER,
   truncate,
   UNSTARRED_MARKER,
+  type DayView,
   type KeyboardButton,
 } from './messages';
 import { formatDayHeader, formatTime } from './time';
 import type { Programme } from './types';
 
 /**
- * Programme cards: every programme is its own message with one button. A day is a heading message followed by its
+ * Programme cards: every programme is its own message with a star button and, when the short view cuts the description,
+ * a button that opens or closes it. A day is a heading message followed by its
  * cards. List messages (buildDayMessage) are no longer sent, only redrawn when an old one is tapped.
  */
 
-/** Descriptions on cards are whole up to this many characters ("…" included). */
+/** The open view shows descriptions whole up to this many characters ("…" included); the short view DESC_MAX_CHARS. */
 export const CARD_DESC_MAX_CHARS = 1500;
 /** Card button of an unstarred programme. */
-export const CARD_BUTTON_SAVE = `${UNSTARRED_MARKER} Spremi u favorite`;
+export const CARD_BUTTON_SAVE = `${UNSTARRED_MARKER} Spremi`;
 /** Card button of a starred programme. */
-export const CARD_BUTTON_REMOVE = `${STARRED_MARKER} Spremljeno · ukloni`;
+export const CARD_BUTTON_REMOVE = `${STARRED_MARKER} Ukloni`;
+/** Card button that opens the whole description. */
+export const CARD_BUTTON_OPEN = '📖 Cijeli opis';
+/** Card button that goes back to the short description. */
+export const CARD_BUTTON_CLOSE = 'Skrati opis';
 /** Cards arrive without a sound (disable_notification); day headings keep it. */
 export const CARD_SILENT = true;
 
@@ -40,39 +48,74 @@ export interface OutgoingMessage {
   silent: boolean;
 }
 
-/** "[⭐ ]19:30 · HRT 1 · Title (genres)" and the description on the next line, with exactly one button. */
-export function buildCard(p: Programme, starred: boolean): OutgoingMessage {
+/**
+ * "[⭐ ]19:30 · HRT 1 · Title (genres)" and the description on the next line. One row of buttons: the description
+ * button, only when the short view cuts the description, then the star button.
+ */
+export function buildCard(p: Programme, starred: boolean, view: DayView = 'short'): OutgoingMessage {
   const genres = p.categories.length > 0 ? ` (${p.categories.join(', ')})` : '';
   const head = `${starred ? `${STARRED_MARKER} ` : ''}${formatTime(p.start)} · ${p.channel} · ${p.title}${genres}`;
-  const desc = truncate(p.desc, CARD_DESC_MAX_CHARS);
+  const full = truncate(p.desc, CARD_DESC_MAX_CHARS);
+  const short = truncate(p.desc, DESC_MAX_CHARS);
+  const desc = view === 'full' ? full : short;
+  const starButton = starred
+    ? { text: CARD_BUTTON_REMOVE, data: cardCallbackData('unset', p.id) }
+    : { text: CARD_BUTTON_SAVE, data: cardCallbackData('set', p.id) };
+  const descButton =
+    view === 'full'
+      ? { text: CARD_BUTTON_CLOSE, data: cardCallbackData('close', p.id) }
+      : { text: CARD_BUTTON_OPEN, data: cardCallbackData('open', p.id) };
   return {
     text: desc ? `${head}\n${desc}` : head,
-    keyboard: [
-      [
-        starred
-          ? { text: CARD_BUTTON_REMOVE, data: cardCallbackData('unset', p.id) }
-          : { text: CARD_BUTTON_SAVE, data: cardCallbackData('set', p.id) },
-      ],
-    ],
+    keyboard: [full === short ? [starButton] : [descButton, starButton]],
     silent: CARD_SILENT,
   };
 }
 
-/** What a card button does: set the star or remove it. Explicit, so a stale card never does the opposite. */
-export type CardAction = 'set' | 'unset';
-const ACTION_PREFIX: Readonly<Record<CardAction, string>> = { set: 's:', unset: 'u:' };
+/**
+ * What a card button does: set the star or remove it, open the description or close it. Explicit, so a stale card
+ * never does the opposite.
+ */
+export type CardAction = 'set' | 'unset' | 'open' | 'close';
+const ACTION_PREFIX: Readonly<Record<CardAction, string>> = { set: 's:', unset: 'u:', open: 'o:', close: 'c:' };
 
-/** "s:<programme id>" or "u:<programme id>". */
+/** "s:", "u:", "o:" or "c:" and the programme id. */
 export const cardCallbackData = (action: CardAction, programmeId: string): string =>
   programmeCallbackData(ACTION_PREFIX[action], programmeId);
 
 /** The action and programme id of a card button; null for anything else (list buttons "t:", view toggles "x:"). */
 export function parseCardCallback(data: string): { action: CardAction; id: string } | null {
-  for (const action of ['set', 'unset'] as const) {
+  for (const action of ['set', 'unset', 'open', 'close'] as const) {
     const prefix = ACTION_PREFIX[action];
     if (data.startsWith(prefix) && data.length > prefix.length) return { action, id: data.slice(prefix.length) };
   }
   return null;
+}
+
+/**
+ * The view a card is redrawn in after a tap. The description buttons name it; a star tap keeps the current one: open
+ * when the message has a "close" button (read from callback_data, never from labels), short otherwise (also for cards
+ * from before the description button and for messages without a keyboard).
+ */
+export function cardViewAfter(
+  action: CardAction,
+  keyboard: ReadonlyArray<ReadonlyArray<object>> | undefined,
+): DayView {
+  switch (action) {
+    case 'open':
+      return 'full';
+    case 'close':
+      return 'short';
+    case 'set':
+    case 'unset':
+      return (keyboard ?? []).flat().some((b) => parseCardCallback(callbackDataOf(b))?.action === 'close')
+        ? 'full'
+        : 'short';
+    default: {
+      const unreachable: never = action;
+      throw new Error(`unknown card action ${String(unreachable)}`);
+    }
+  }
 }
 
 /** "📺 Utorak, 15. 12. · 3 dokumentarca", or "… · Nema dokumentaraca." for an empty day. */
