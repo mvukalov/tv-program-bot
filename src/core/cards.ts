@@ -32,8 +32,10 @@ export const CARD_SILENT = true;
 
 /**
  * Most messages one run sends, headings, warning and the "skipped" line included. Workers Free allows 50 subrequests
- * per invocation and D1 queries count too: a command makes at most 3, a cron run at most 10
- * (5 of them mark days), so the worst cron run uses exactly 50. Interim values: the send queue (Phase 2) removes the cap.
+ * per invocation and D1 queries count too (a batch is one). A command adds at most 5: message log lookup, failed
+ * navigation reply, programmes, stars, message log write. A cron run adds at most 10: sent keys, programmes, stars,
+ * warning mark, 5 day marks, message log write. Both worst cases use exactly 50, so one more query needs a lower cap.
+ * Interim values: the send queue (Phase 2) removes the cap.
  */
 export const MAX_MESSAGES_COMMAND = 45;
 export const MAX_MESSAGES_CRON = 40;
@@ -50,7 +52,18 @@ export interface OutgoingMessage {
   silent: boolean;
   /** The text is Telegram HTML (parse_mode), with every inserted value escaped. Only day headings; others are plain. */
   html: boolean;
+  /** What the message log records it as. */
+  kind: 'heading' | 'card' | 'other';
 }
+
+/** A message of its own: plain text with sound, no buttons. */
+export const plainMessage = (text: string): OutgoingMessage => ({
+  text,
+  keyboard: [],
+  silent: false,
+  html: false,
+  kind: 'other',
+});
 
 /**
  * "[⭐ ]19:30 · HRT 1 · Title (genres)"; an open card has the description on the next line. One row of buttons: the
@@ -72,6 +85,7 @@ export function buildCard(p: Programme, starred: boolean, view: CardView = 'clos
     keyboard: [desc ? [descButton, starButton] : [starButton]],
     silent: CARD_SILENT,
     html: false,
+    kind: 'card',
   };
 }
 
@@ -186,7 +200,7 @@ export function cardDayMessages(
   window: DigestWindow,
 ): OutgoingMessage[] {
   return [
-    { text: dayHeading(day.dayKey, day.total, window), keyboard: [], silent: false, html: true },
+    { text: dayHeading(day.dayKey, day.total, window), keyboard: [], silent: false, html: true, kind: 'heading' },
     ...day.items.map((p) => buildCard(p, starred.has(p.id))),
   ];
 }
@@ -199,7 +213,7 @@ export function todayMessages(
 ): OutgoingMessage[] {
   return plan.days.flatMap((day) =>
     day.total === 0
-      ? [{ text: `${NO_PROGRAMMES}.`, keyboard: [], silent: false, html: false }]
+      ? [plainMessage(`${NO_PROGRAMMES}.`)]
       : cardDayMessages(day, starred, window),
   );
 }

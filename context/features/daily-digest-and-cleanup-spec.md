@@ -60,6 +60,8 @@ Sending more than once a day, other times, per-day reminders (reminders are unch
 
 ## Phase 3: Message tracking and nightly cleanup (`feature/message-cleanup`)
 
+> Superseded by the feature on branch `feature/message-cleanup` (see `context/current-feature.md`): do not load this phase.
+
 ### Goals
 
 - **Track message ids.** New migration `0003_messages.sql`, table with `message_id` (primary key), `kind` (`bot` or `user`), `sent_at`, `keep` (0 or 1). Store only ids and times, never message text. Record the id of every message the bot sends (`sendMessage` must return `result.message_id`) and every message the owner sends (webhook update). Edits (view toggle, star tap) keep the same id and need no write.

@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 import { ProgrammeRowSchema, rowToProgramme, type ProgrammeRow } from '../core/ingest';
+import { CLEANUP_MAX_MESSAGES, DELETABLE_FOR_MS, type LoggedHeading, type LoggedMessage, type MessageScope } from '../core/messageLog';
 import { noticePayload, parseNotice } from '../core/notices';
 import type { StarMove, StarVanish, StoredRow } from '../core/prune';
 import type { PendingNotice, ReminderKind, UpcomingStar } from '../core/reminders';
@@ -105,6 +106,15 @@ const placeholders = (n: number, offset = 0): string =>
 const toProgrammes = (results: readonly unknown[]): Programme[] =>
   results.map((raw) => rowToProgramme(ProgrammeRowSchema.parse(raw)));
 
+const programmesInRangeStatement = (db: D1Database, from: number, to: number, kinds: readonly string[]): D1PreparedStatement =>
+  db
+    .prepare(
+      `SELECT ${PROGRAMME_COLUMNS} FROM programmes
+       WHERE start_utc >= ?1 AND start_utc < ?2 AND kind IN (${placeholders(kinds.length, 2)})
+       ORDER BY start_utc`,
+    )
+    .bind(new Date(from).toISOString(), new Date(to).toISOString(), ...kinds);
+
 /** Programmes of the given kinds starting in [from, to) (UTC ms), in start order. */
 export async function programmesInRange(
   db: D1Database,
@@ -112,15 +122,23 @@ export async function programmesInRange(
   to: number,
   kinds: readonly string[],
 ): Promise<Programme[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT ${PROGRAMME_COLUMNS} FROM programmes
-       WHERE start_utc >= ?1 AND start_utc < ?2 AND kind IN (${placeholders(kinds.length, 2)})
-       ORDER BY start_utc`,
-    )
-    .bind(new Date(from).toISOString(), new Date(to).toISOString(), ...kinds)
-    .all();
+  const { results } = await programmesInRangeStatement(db, from, to, kinds).all();
   return toProgrammes(results);
+}
+
+/** What a digest reads: programmesInRange and meta.last_ingest_at, in one batch (one query of the 50 per run). */
+export async function digestData(
+  db: D1Database,
+  from: number,
+  to: number,
+  kinds: readonly string[],
+): Promise<{ programmes: Programme[]; lastIngestAt: string | null }> {
+  const [programmes, meta] = await db.batch<{ value?: unknown }>([
+    programmesInRangeStatement(db, from, to, kinds),
+    db.prepare('SELECT value FROM meta WHERE key = ?1').bind(META_LAST_INGEST_AT),
+  ]);
+  const value = meta?.results[0]?.value;
+  return { programmes: toProgrammes(programmes?.results ?? []), lastIngestAt: typeof value === 'string' ? value : null };
 }
 
 /** Programmes by id (at most MAX_IDS_PER_QUERY ids); missing ids are simply absent. */
@@ -168,11 +186,6 @@ export async function addStar(db: D1Database, programmeId: string, now: number):
 
 export async function removeStar(db: D1Database, programmeId: string): Promise<void> {
   await db.prepare('DELETE FROM starred WHERE programme_id = ?1').bind(programmeId).run();
-}
-
-export async function getMeta(db: D1Database, key: string): Promise<string | null> {
-  const row = await db.prepare('SELECT value FROM meta WHERE key = ?1').bind(key).first<{ value: unknown }>();
-  return row && typeof row.value === 'string' ? row.value : null;
 }
 
 /** meta keys starting with `prefix` (the prefix holds no LIKE wildcards: "digest:<date>:"). */
@@ -326,4 +339,84 @@ export async function reserveNotice(db: D1Database, id: number, at: string): Pro
 
 export async function releaseNotice(db: D1Database, id: number, at: string): Promise<void> {
   await db.prepare('UPDATE notices SET sent_at = NULL WHERE id = ?1 AND sent_at = ?2').bind(id, at).run();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Message log: written after sending, read by navigation and the nightly cleanup.
+
+/**
+ * Logs the messages of one invocation in one batch. OR IGNORE: a message Telegram delivers twice is logged once.
+ * A kept message (the /start reply) takes over: earlier kept ones in its chat become ordinary.
+ */
+export async function insertMessages(db: D1Database, messages: readonly LoggedMessage[], now: number): Promise<void> {
+  const createdAt = new Date(now).toISOString();
+  const unkeep = db.prepare('UPDATE messages SET keep = 0 WHERE chat_id = ?1 AND keep = 1');
+  const insert = db.prepare(`INSERT OR IGNORE INTO messages
+    (chat_id, telegram_message_id, kind, for_date, scope, keep, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`);
+  await db.batch([
+    ...messages.filter((m) => m.keep).map((m) => unkeep.bind(m.chatId)),
+    ...messages.map((m) =>
+      insert.bind(m.chatId, m.telegramMessageId, m.kind, m.forDate, m.scope, m.keep ? 1 : 0, createdAt),
+    ),
+  ]);
+}
+
+const HeadingRowSchema = z.object({ for_date: z.string(), telegram_message_id: z.number() });
+
+/** Logged headings of the given days sent for `scope`. */
+export async function loggedHeadings(
+  db: D1Database,
+  chatId: number,
+  scope: MessageScope,
+  dayKeys: readonly string[],
+): Promise<LoggedHeading[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT for_date, telegram_message_id FROM messages
+       WHERE chat_id = ?1 AND scope = ?2 AND kind = 'heading' AND for_date IN (${placeholders(dayKeys.length, 2)})`,
+    )
+    .bind(chatId, scope, ...dayKeys)
+    .all();
+  return results.map((raw) => {
+    const row = HeadingRowSchema.parse(raw);
+    return { forDate: row.for_date, telegramMessageId: row.telegram_message_id };
+  });
+}
+
+const CleanupRowSchema = z.object({ id: z.number(), telegram_message_id: z.number() });
+
+export interface CleanupRows {
+  rows: { id: number; telegramMessageId: number }[];
+  /** Rows dropped because Telegram no longer deletes messages that old. */
+  expired: number;
+}
+
+/** One batch: drops the rows older than 48 h, then reads the oldest others. Kept messages are left alone. */
+export async function takeCleanupRows(db: D1Database, chatId: number, now: number): Promise<CleanupRows> {
+  const [expired, rows] = await db.batch([
+    db
+      .prepare('DELETE FROM messages WHERE keep = 0 AND created_at < ?1')
+      .bind(new Date(now - DELETABLE_FOR_MS).toISOString()),
+    db
+      .prepare(
+        `SELECT id, telegram_message_id FROM messages WHERE chat_id = ?1 AND keep = 0
+         ORDER BY created_at, id LIMIT ${CLEANUP_MAX_MESSAGES}`,
+      )
+      .bind(chatId),
+  ]);
+  return {
+    rows: (rows?.results ?? []).map((raw) => {
+      const row = CleanupRowSchema.parse(raw);
+      return { id: row.id, telegramMessageId: row.telegram_message_id };
+    }),
+    expired: expired?.meta.changes ?? 0,
+  };
+}
+
+/** Deletes log rows by id in one batch, one statement per list (at most 100 ids each, D1's parameter limit). */
+export async function deleteMessageRows(db: D1Database, idLists: readonly (readonly number[])[]): Promise<void> {
+  if (idLists.length === 0) return;
+  await db.batch(
+    idLists.map((ids) => db.prepare(`DELETE FROM messages WHERE id IN (${placeholders(ids.length)})`).bind(...ids)),
+  );
 }

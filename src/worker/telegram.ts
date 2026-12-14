@@ -3,12 +3,14 @@ import {
   cardViewAfter,
   MAX_MESSAGES_COMMAND,
   parseCardCallback,
+  plainMessage,
   planCards,
   skippedLine,
   todayMessages,
   type CardAction,
 } from '../core/cards';
 import { nextDigestDays, selectForDay } from '../core/digest';
+import { navigationTarget, type MessageScope } from '../core/messageLog';
 import {
   buildDayMessage,
   buildStarredList,
@@ -31,9 +33,11 @@ import {
   type Route,
 } from '../core/telegram';
 import { dayKeyOf, isoWeekday } from '../core/time';
-import { runDigest, sendMessages } from './digest';
+import { runDigest, sendDay } from './digest';
 import type { DigestConfig, TelegramEnv } from './env';
-import { addStar, programmesByIds, programmesInRange, removeStar, starredAmong, starredNotEnded } from './store';
+import { logError } from './log';
+import { sendOther, withMessageLog, type MessageLog } from './messageLog';
+import { addStar, loggedHeadings, programmesByIds, programmesInRange, removeStar, starredAmong, starredNotEnded } from './store';
 import { quickReplyKeyboard, TelegramApiError, toInlineKeyboard, type TelegramClient } from './telegramApi';
 
 export interface TelegramDeps {
@@ -76,11 +80,17 @@ async function handleRoute(route: Route, deps: TelegramDeps): Promise<void> {
       console.log('telegram: ignored an update (not the owner or not used)');
       return;
     case 'unknown':
-      console.log('telegram: unknown message');
-      await deps.api.sendMessage(route.chatId, TEXT.unknown);
-      return;
     case 'command':
-      await handleCommand(route.command, route.chatId, deps);
+      await withMessageLog(deps.db, Date.now(), async (log) => {
+        const { chatId, messageId } = route;
+        log.push({ chatId, telegramMessageId: messageId, kind: 'user', forDate: null, scope: null, keep: false });
+        if (route.kind === 'command') {
+          await handleCommand(route.command, chatId, log, deps);
+          return;
+        }
+        console.log('telegram: unknown message');
+        await sendOther(deps.api, chatId, log, TEXT.unknown);
+      });
       return;
     case 'star': {
       const card = parseCardCallback(route.data);
@@ -99,40 +109,81 @@ async function handleRoute(route: Route, deps: TelegramDeps): Promise<void> {
   }
 }
 
-async function handleCommand(command: Command, chatId: number, { db, config, api }: TelegramDeps): Promise<void> {
+/**
+ * Second tap on "Danas" or "Tjedan": when every requested day already has a heading in the chat, answers with a short
+ * silent reply to the first one instead of sending the schedule again. False: send it (nothing logged, the log cannot
+ * be read, or Telegram refuses the reply with 400 because the heading is gone). Other failures (429, network) are
+ * thrown: sending dozens of cards would not go better.
+ */
+async function navigate(
+  { db, api }: TelegramDeps,
+  chatId: number,
+  log: MessageLog,
+  { scope, dayKeys, text }: { scope: MessageScope; dayKeys: readonly string[]; text: string },
+): Promise<boolean> {
+  let target: number | null = null;
+  try {
+    target = navigationTarget(await loggedHeadings(db, chatId, scope, dayKeys), dayKeys);
+  } catch (err) {
+    logError('telegram: message log not read', err);
+  }
+  if (target === null) return false;
+  try {
+    await sendOther(api, chatId, log, text, { silent: true, replyTo: target });
+    return true;
+  } catch (err) {
+    if (!(err instanceof TelegramApiError && err.errorCode === 400)) throw err;
+    console.log('telegram: navigation target is gone, sending the schedule');
+    return false;
+  }
+}
+
+async function handleCommand(command: Command, chatId: number, log: MessageLog, deps: TelegramDeps): Promise<void> {
+  const { db, config, api } = deps;
   const now = Date.now();
   switch (command) {
     case 'start':
       console.log('telegram: /start');
-      await api.sendMessage(chatId, TEXT.start, quickReplyKeyboard());
+      await sendOther(api, chatId, log, TEXT.start, { markup: quickReplyKeyboard(), keep: true });
       return;
     case 'danas': {
       if (!config.weekdays.includes(isoWeekday(dayKeyOf(now)))) {
         console.log('telegram: /danas weekend');
-        await api.sendMessage(chatId, TEXT.weekend);
+        await sendOther(api, chatId, log, TEXT.weekend);
         return;
       }
       const [today] = nextDigestDays(now, 1, config);
       if (today === undefined) return;
+      const { dayKey } = today;
+      if (await navigate(deps, chatId, log, { scope: 'day', dayKeys: [dayKey], text: TEXT.navigateToday })) {
+        console.log('telegram: /danas navigated');
+        return;
+      }
       const items = selectForDay(await programmesInRange(db, today.from, today.to, config.kinds), today, now, config);
-      const plan = planCards([{ dayKey: today.dayKey, items }], MAX_MESSAGES_COMMAND);
+      const plan = planCards([{ dayKey, items }], MAX_MESSAGES_COMMAND);
       const starred = await starredAmong(
         db,
         plan.days.flatMap((d) => d.items.map((p) => p.id)),
       );
       console.log(`telegram: /danas items=${items.length} skipped=${plan.skipped}`);
-      await sendMessages(api, chatId, todayMessages(plan, starred, config.window));
-      if (plan.skipped > 0) await api.sendMessage(chatId, skippedLine(plan.skipped, 'danas'));
+      const messages = todayMessages(plan, starred, config.window);
+      if (plan.skipped > 0) messages.push(plainMessage(skippedLine(plan.skipped, 'danas')));
+      await sendDay(api, chatId, log, { dayKey, scope: 'day' }, messages);
       return;
     }
     case 'tjedan': {
       const starred = await starredNotEnded(db, now);
       console.log(`telegram: /tjedan items=${starred.length}`);
-      await api.sendMessage(chatId, buildStarredList(starred, now));
+      await sendOther(api, chatId, log, buildStarredList(starred, now));
       return;
     }
     case 'digest': {
-      const run = await runDigest(api, db, config, chatId, now, 'force');
+      const dayKeys = nextDigestDays(now, config.dayCount, config).map((d) => d.dayKey);
+      if (await navigate(deps, chatId, log, { scope: 'week', dayKeys, text: TEXT.navigateWeek })) {
+        console.log('telegram: /digest navigated');
+        return;
+      }
+      const run = await runDigest(api, db, config, chatId, now, 'force', log);
       console.log(`telegram: /digest sent=${run.sent} cards=${run.cards} skipped=${run.skipped} heldBack=${run.heldBack} warned=${run.warned}`);
       return;
     }
@@ -302,10 +353,4 @@ async function editMessage(
     notModifiedCount++;
     console.log(`telegram: edit skipped, message not modified (${notModifiedCount} in this isolate)`);
   }
-}
-
-/** Logs an error as name and message only, never the object (request details could carry the token). */
-export function logError(where: string, err: unknown): void {
-  if (err instanceof Error) console.error(`${where}: ${err.name}: ${err.message}`);
-  else console.error(`${where}: non-Error thrown (${typeof err})`);
 }

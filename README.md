@@ -21,10 +21,10 @@ Cloudflare Worker (src/worker)
                   a starred programme shifted by up to 10 min moves its star to the twin, one that left the schedule
                   loses its star; both queue a notice
   POST /telegram  webhook (secret_token header, fetch-based Bot API client), owner chat only: /start, /danas, /tjedan, /digest, stars
-  scheduled       "0 * * * SUN": the digest, from digestHour Zagreb time, one message per weekday
+  scheduled       "0 * * * *": Sunday digest from digestHour, chat cleanup after midnight (both Zagreb time)
                   "* * * * *": queued notices, then reminders 2 h and 5 min before starred programmes
                   (an idle minute is one D1 round trip and no log line)
-D1: programmes, starred (with reminder state), meta, notices (migrations/)
+D1: programmes, starred (with reminder state), meta, notices, messages (migrations/)
 ```
 
 Pure logic lives in `src/core` and is shared by the Worker, the ingest script and the local Node prototype (`src/app`).
@@ -70,10 +70,23 @@ Locally: copy `.dev.vars.example` to `.dev.vars` (gitignored) for `npm run worke
 
 ## Crons
 
-Two cron triggers in `wrangler.jsonc` (Workers Free allows 5 per account): the Sunday digest `0 * * * SUN` and the
+Two cron triggers in `wrangler.jsonc` (Workers Free allows 5 per account): the hourly `0 * * * *` and the
 every-minute `* * * * *` for notices and reminders. The strings must match `src/worker/cron.ts`; `scheduled()` dispatches
 on them. Locally: `npx wrangler dev --test-scheduled`, then open `/__scheduled?cron=*+*+*+*+*` (with an empty local D1
 nothing is sent).
+
+The hourly cron reads the Zagreb clock (`hourlyTask` in `src/core/messageLog.ts`): on Sunday from `digestHour` it sends
+the digest, in the hour after midnight it cleans the chat, otherwise it stops before any D1 query.
+
+## Message log and cleanup
+
+Every message in the chat (the bot's and yours) is logged in `messages` after sending: ids, kind and day, no text. The
+nightly cleanup deletes them from the chat, except the newest `/start` reply, which carries the quick buttons. Telegram
+does not delete messages older than 48 hours, so older rows are only dropped from the log. The Sunday digest therefore
+disappears on Monday at 00:00; stars and reminders stay.
+
+A second `/danas` or `/digest` does not send the schedule again: while its headings are logged, the bot replies to the
+first one with a short link. Messages sent before migration `0003` are not logged, so delete those by hand once.
 
 ## CPU limit (Workers Free: 10 ms per request)
 

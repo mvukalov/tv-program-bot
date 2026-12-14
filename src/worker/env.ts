@@ -77,6 +77,9 @@ export const loadTelegramEnv = (bindings: Bindings): TelegramEnv => parseEnv(Tel
 /** Shared config file (channels, window, override lists); the Worker's weekdays come from WEEKDAYS. */
 const botConfig = BotConfigSchema.parse(botConfigJson);
 
+/** Zagreb hour of the Sunday digest, readable without parsing the environment (hourly cron). */
+export const DIGEST_HOUR = botConfig.digestHour;
+
 export function ingestRules(env: WorkerEnv): IngestRules {
   return {
     channels: botConfig.channels,

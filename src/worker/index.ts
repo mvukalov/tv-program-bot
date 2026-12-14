@@ -2,12 +2,16 @@ import { Hono } from 'hono';
 import { bearerAuth } from 'hono/bearer-auth';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
+import { hourlyTask } from '../core/messageLog';
+import { runCleanup } from './cleanup';
 import { cronTask } from './cron';
 import { runDigest } from './digest';
-import { digestConfig, ingestRules, loadTelegramEnv, loadWorkerEnv, type Bindings, type WorkerEnv } from './env';
+import { DIGEST_HOUR, digestConfig, ingestRules, loadTelegramEnv, loadWorkerEnv, type Bindings, type WorkerEnv } from './env';
 import { ingest } from './ingest';
+import { logError } from './log';
+import { withMessageLog } from './messageLog';
 import { formatReminderRun, runReminders } from './reminders';
-import { handleTelegramWebhook, logError } from './telegram';
+import { handleTelegramWebhook } from './telegram';
 import { telegramClient } from './telegramApi';
 
 /** A real 7-day payload for 3 channels after rule 1 is well under 1 MB. */
@@ -72,22 +76,47 @@ app.onError((err, c) => {
   return c.json({ error: 'internal error' }, 500);
 });
 
-/** Sunday digest: the cron fires hourly on Sundays (UTC); runDigest acts only from digestHour Zagreb time. */
+/** Sunday digest: every hour from digestHour Zagreb time (hourlyTask); runDigest sends only the unsent days. */
 async function scheduledDigest(bindings: Bindings, now: number): Promise<void> {
   try {
     const env = loadTelegramEnv(bindings);
-    const run = await runDigest(
-      telegramClient(env.TELEGRAM_BOT_TOKEN),
-      bindings.DB,
-      digestConfig(env),
-      env.TELEGRAM_CHAT_ID,
-      now,
-      'cron',
+    const api = telegramClient(env.TELEGRAM_BOT_TOKEN);
+    const run = await withMessageLog(bindings.DB, now, (log) =>
+      runDigest(api, bindings.DB, digestConfig(env), env.TELEGRAM_CHAT_ID, now, 'cron', log),
     );
     console.log(`digest: sent ${run.sent}, cards ${run.cards}, skipped ${run.skipped}, held back ${run.heldBack}, warned ${run.warned}`);
   } catch (err) {
     // Not rethrown: the runtime would log the whole error. The next hourly run retries the unsent days.
     logError('digest: failed', err);
+  }
+}
+
+/** Nightly cleanup, in the hour after midnight Zagreb time. */
+async function scheduledCleanup(bindings: Bindings, now: number): Promise<void> {
+  try {
+    const env = loadTelegramEnv(bindings);
+    const run = await runCleanup(telegramClient(env.TELEGRAM_BOT_TOKEN), bindings.DB, env.TELEGRAM_CHAT_ID, now);
+    console.log(`cleanup: deleted ${run.deleted}, failed ${run.failed}, expired ${run.expired}`);
+  } catch (err) {
+    // Not rethrown (see scheduledDigest). Rows still in the log are retried the next night.
+    logError('cleanup: failed', err);
+  }
+}
+
+/** The hourly cron: most hours end here, before any env parsing or D1 query. */
+function hourlyJob(bindings: Bindings, scheduledTime: number): Promise<void> | null {
+  const task = hourlyTask(scheduledTime, DIGEST_HOUR);
+  switch (task) {
+    case 'cleanup':
+      return scheduledCleanup(bindings, Date.now());
+    case 'weekly':
+      return scheduledDigest(bindings, Date.now());
+    case 'none':
+      return null;
+    default: {
+      const unreachable: never = task;
+      return unreachable;
+    }
   }
 }
 
@@ -114,9 +143,11 @@ export default {
   scheduled(controller, bindings, ctx) {
     const task = cronTask(controller.cron);
     switch (task) {
-      case 'digest':
-        ctx.waitUntil(scheduledDigest(bindings, Date.now()));
+      case 'hourly': {
+        const job = hourlyJob(bindings, controller.scheduledTime);
+        if (job) ctx.waitUntil(job);
         return;
+      }
       case 'reminders':
         ctx.waitUntil(scheduledReminders(bindings, Date.now()));
         return;

@@ -3,6 +3,7 @@ import {
   MAX_MESSAGES_COMMAND,
   MAX_MESSAGES_CRON,
   planCards,
+  plainMessage,
   skippedLine,
   type OutgoingMessage,
 } from '../core/cards';
@@ -15,20 +16,36 @@ import {
   shouldSendDigest,
   type DigestMode,
 } from '../core/digest';
+import type { MessageScope } from '../core/messageLog';
 import { TEXT } from '../core/messages';
 import type { DigestConfig } from './env';
-import { getMeta, META_LAST_INGEST_AT, metaKeysWithPrefix, programmesInRange, setMeta, starredAmong } from './store';
+import { sendOther, type MessageLog } from './messageLog';
+import { digestData, metaKeysWithPrefix, setMeta, starredAmong } from './store';
 import { toInlineKeyboard, type TelegramClient } from './telegramApi';
 
-/** Sends messages one after the other, so they arrive in order. The first failure stops the rest and is thrown. */
-export async function sendMessages(
+/**
+ * Sends the messages of one day one after the other, so they arrive in order, and logs each. The first failure stops
+ * the rest and is thrown. Headings and cards get the day's scope only once all are sent, so an interrupted day is
+ * never a navigation target.
+ */
+export async function sendDay(
   api: TelegramClient,
   chatId: number,
+  log: MessageLog,
+  day: { dayKey: string; scope: MessageScope },
   messages: readonly OutgoingMessage[],
 ): Promise<void> {
-  for (const { text, keyboard, silent, html } of messages) {
-    await api.sendMessage(chatId, text, keyboard.length > 0 ? toInlineKeyboard(keyboard) : undefined, silent, html);
+  const ofDay: MessageLog = [];
+  for (const { text, keyboard, silent, html, kind } of messages) {
+    const markup = keyboard.length > 0 ? toInlineKeyboard(keyboard) : undefined;
+    const id = await api.sendMessage(chatId, text, markup, silent, html);
+    if (id === null) continue;
+    const forDate = kind === 'other' ? null : day.dayKey;
+    const entry = { chatId, telegramMessageId: id, kind, forDate, scope: null, keep: false };
+    log.push(entry);
+    if (kind !== 'other') ofDay.push(entry);
   }
+  for (const entry of ofDay) entry.scope = day.scope;
 }
 
 export interface DigestRun {
@@ -48,6 +65,7 @@ export interface DigestRun {
  * warning and the days as cards, and marks each day right after its last message (cron), so a failure later in the
  * loop never repeats the days already sent; the day it interrupts is sent again whole by the next hourly run.
  * Programmes over the message cap are left out for good: their day is marked too, and the last message says so.
+ * Sent messages are added to `log`; the caller writes it (withMessageLog).
  */
 export async function runDigest(
   api: TelegramClient,
@@ -56,6 +74,7 @@ export async function runDigest(
   chatId: number,
   now: number,
   mode: DigestMode,
+  log: MessageLog,
 ): Promise<DigestRun> {
   const run: DigestRun = { sent: 0, cards: 0, skipped: 0, heldBack: 0, warned: false };
   const mondayKey = digestMondayKey(now);
@@ -67,7 +86,7 @@ export async function runDigest(
   const first = days[0];
   const last = days[days.length - 1];
   if (first === undefined || last === undefined) return run;
-  const weekProgrammes = await programmesInRange(db, first.from, last.to, config.kinds);
+  const { programmes: weekProgrammes, lastIngestAt } = await digestData(db, first.from, last.to, config.kinds);
   const plan = planDigest({
     now,
     mode,
@@ -75,12 +94,12 @@ export async function runDigest(
     sentKeys,
     weekProgrammes,
     days: days.map((day) => ({ day, items: selectForDay(weekProgrammes, day, now, config) })),
-    stale: isIngestStale(await getMeta(db, META_LAST_INGEST_AT), now),
+    stale: isIngestStale(lastIngestAt, now),
   });
   run.heldBack = plan.heldBack.length;
 
   if (plan.warn) {
-    await api.sendMessage(chatId, TEXT.staleData);
+    await sendOther(api, chatId, log, TEXT.staleData);
     run.warned = true;
     if (plan.warningKey) await setMeta(db, plan.warningKey, new Date(now).toISOString());
   }
@@ -95,12 +114,12 @@ export async function runDigest(
     cards.days.flatMap((d) => d.items.map((p) => p.id)),
   );
   for (const [i, day] of cards.days.entries()) {
-    await sendMessages(api, chatId, cardDayMessages(day, starred, config.window));
+    const messages = cardDayMessages(day, starred, config.window);
     // Part of the last day: if this line fails, that day stays unmarked and the next hourly run sends it again.
-    if (i === cards.days.length - 1 && cards.skipped > 0) {
-      await api.sendMessage(chatId, skippedLine(cards.skipped, 'digest'));
-      run.skipped = cards.skipped;
-    }
+    const withSkipped = i === cards.days.length - 1 && cards.skipped > 0;
+    if (withSkipped) messages.push(plainMessage(skippedLine(cards.skipped, 'digest')));
+    await sendDay(api, chatId, log, { dayKey: day.dayKey, scope: 'week' }, messages);
+    if (withSkipped) run.skipped = cards.skipped;
     run.sent++;
     run.cards += day.items.length;
     const markKey = plan.send[i]?.markKey;
