@@ -55,6 +55,7 @@ describe('buildCard', () => {
       ],
       silent: true,
       html: false,
+      kind: 'card',
     };
     expect(buildCard(p, false)).toEqual(closed);
     expect(buildCard(p, false, 'closed')).toEqual(closed);
@@ -71,6 +72,7 @@ describe('buildCard', () => {
       ],
       silent: true,
       html: false,
+      kind: 'card',
     });
   });
 
@@ -245,6 +247,7 @@ describe('day messages', () => {
       keyboard: [],
       silent: false,
       html: true,
+      kind: 'heading',
     });
     expect(cards).toEqual([buildCard(items[0]!, false), buildCard(items[1]!, true), buildCard(items[2]!, false)]);
   });
@@ -255,7 +258,7 @@ describe('day messages', () => {
       '<b>📺 PONEDJELJAK, 14. 12.</b>\nNema dokumentaraca · 16–24 h',
     ]);
     expect(todayMessages(plan, new Set(), WINDOW)).toEqual([
-      { text: 'Nema dokumentaraca.', keyboard: [], silent: false, html: false },
+      { text: 'Nema dokumentaraca.', keyboard: [], silent: false, html: false, kind: 'other' },
     ]);
   });
 });

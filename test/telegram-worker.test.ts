@@ -15,7 +15,7 @@ import {
 import type { Programme } from '../src/core/types';
 import type { DigestConfig, TelegramEnv } from '../src/worker/env';
 import { upsertProgrammes } from '../src/worker/store';
-import { sendMessages } from '../src/worker/digest';
+import { sendDay } from '../src/worker/digest';
 import { handleTelegramWebhook } from '../src/worker/telegram';
 import {
   quickReplyKeyboard,
@@ -84,9 +84,11 @@ describe('telegramClient (fake fetch)', () => {
     calls.length = 0;
     const api = telegramClient(TOKEN, replying(200, { ok: true, result: {} }));
     const items = [prog({ start: '2026-12-08T17:00:00Z', title: 'Rock & <Roll>' })];
-    await sendMessages(
+    await sendDay(
       api,
       42,
+      [],
+      { dayKey: '2026-12-08', scope: 'day' },
       cardDayMessages({ dayKey: '2026-12-08', items, total: 1 }, new Set(), { startHour: 16, endHour: 24 }),
     );
     const bodies = calls.map((c) => JSON.parse(String(c.init.body)) as { text: string; parse_mode?: string });
@@ -108,6 +110,24 @@ describe('telegramClient (fake fetch)', () => {
           resize_keyboard: true,
         },
       },
+    ]);
+  });
+
+  it('returns the message id of a sent message, null when the answer has none', async () => {
+    expect(await telegramClient(TOKEN, replying(200, { ok: true, result: { message_id: 77 } })).sendMessage(42, 'x')).toBe(77);
+    expect(await telegramClient(TOKEN, replying(200, { ok: true, result: {} })).sendMessage(42, 'x')).toBeNull();
+    expect(await telegramClient(TOKEN, replying(200, { ok: true })).sendMessage(42, 'x')).toBeNull();
+  });
+
+  it('sends reply_parameters and deleteMessages as Telegram expects', async () => {
+    calls.length = 0;
+    const api = telegramClient(TOKEN, replying(200, { ok: true, result: true }));
+    await api.sendMessage(42, 'Gore', undefined, true, false, 7);
+    await api.deleteMessages(42, [1, 2]);
+    expect(calls[1]?.url).toBe(`https://api.telegram.org/bot${TOKEN}/deleteMessages`);
+    expect(calls.map((c) => JSON.parse(String(c.init.body)))).toEqual([
+      { chat_id: 42, text: 'Gore', disable_notification: true, reply_parameters: { message_id: 7 } },
+      { chat_id: 42, message_ids: [1, 2] },
     ]);
   });
 
@@ -134,12 +154,12 @@ describe('telegramClient (fake fetch)', () => {
   });
 });
 
-describe('handleTelegramWebhook (no D1 paths)', () => {
+describe('handleTelegramWebhook (no schedule data)', () => {
   const OWNER = 5550001;
   const SECRET = 's'.repeat(64);
   const env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_WEBHOOK_SECRET: SECRET, TELEGRAM_CHAT_ID: OWNER, WEEKDAYS: [1, 2, 3, 4, 5] } as TelegramEnv;
   const config = {} as DigestConfig;
-  const noDb = {} as D1Database;
+  const noDb = createTestD1().db;
 
   function fakeApi(failSend = false) {
     const sent: string[] = [];
@@ -150,11 +170,13 @@ describe('handleTelegramWebhook (no D1 paths)', () => {
         if (failSend) throw new TelegramApiError('sendMessage', 403, 'Forbidden: bot was blocked by the user');
         sent.push(text);
         markups.push(markup);
+        return sent.length;
       },
       editMessageText: async () => {},
       answerCallbackQuery: async (_id, text) => {
         answered.push(text);
       },
+      deleteMessages: async () => {},
     };
     return { api, sent, markups, answered };
   }
@@ -272,13 +294,14 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     const edits: { text: string; keyboard: { text: string; callback_data?: string }[][] }[] = [];
     const answered: (string | undefined)[] = [];
     const api: TelegramClient = {
-      sendMessage: async () => {},
+      sendMessage: async () => null,
       editMessageText: async (_chat, _msg, text, markup) => {
         edits.push({ text, keyboard: markup?.inline_keyboard ?? [] });
       },
       answerCallbackQuery: async (_id, text) => {
         answered.push(text);
       },
+      deleteMessages: async () => {},
     };
     return { api, edits, answered };
   }
@@ -437,13 +460,14 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     const starred = new Set<string>();
     const answered: (string | undefined)[] = [];
     const editFailing = (description: string): TelegramClient => ({
-      sendMessage: async () => {},
+      sendMessage: async () => null,
       editMessageText: async () => {
         throw new TelegramApiError('editMessageText', 400, description);
       },
       answerCallbackQuery: async (_id, text) => {
         answered.push(text);
       },
+      deleteMessages: async () => {},
     });
     const db = fakeDb(items, starred);
     const kb = sentKeyboard('short', starred);
@@ -502,9 +526,11 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
     const api: TelegramClient = {
       sendMessage: async (_chat, msg, markup, silent = false) => {
         sent.push({ text: msg, markup, silent });
+        return sent.length + 1;
       },
       editMessageText: async () => {},
       answerCallbackQuery: async () => {},
+      deleteMessages: async () => {},
     };
     const body = async () => ({ update_id: 1, message: { message_id: 1, chat: { id: OWNER }, from: { id: OWNER }, text } });
     expect(await handleTelegramWebhook(SECRET, body, { db: t.db, env, config, api })).toBe(200);
@@ -601,13 +627,14 @@ describe('handleTelegramWebhook (card taps, SQLite D1)', () => {
     const edits: unknown[] = [];
     const answered: (string | undefined)[] = [];
     const api: TelegramClient = {
-      sendMessage: async () => {},
+      sendMessage: async () => null,
       editMessageText: async (_chat, _msg, text, markup) => {
         edits.push({ text, keyboard: markup?.inline_keyboard });
       },
       answerCallbackQuery: async (_id, text) => {
         answered.push(text);
       },
+      deleteMessages: async () => {},
     };
     const tapCard = async (action: 's' | 'u', withMessage = true) => {
       const keyboard = (action === 's' ? UNSAVED : SAVED).keyboard;
@@ -716,7 +743,7 @@ describe('handleTelegramWebhook (card description views, SQLite D1)', () => {
     const edits: { text: string; keyboard: Keyboard | undefined }[] = [];
     const answered: (string | undefined)[] = [];
     const api: TelegramClient = {
-      sendMessage: async () => {},
+      sendMessage: async () => null,
       editMessageText: async (_chat, _msg, text, markup) => {
         if (editError !== undefined) throw new TelegramApiError('editMessageText', 400, editError);
         edits.push({ text, keyboard: markup?.inline_keyboard });
@@ -724,6 +751,7 @@ describe('handleTelegramWebhook (card description views, SQLite D1)', () => {
       answerCallbackQuery: async (_id, text) => {
         answered.push(text);
       },
+      deleteMessages: async () => {},
     };
     /** Taps `action` on a message showing `keyboard` (undefined: Telegram no longer gives it). */
     const tap = async (action: 's' | 'u' | 'o' | 'c', keyboard: Keyboard | undefined) => {

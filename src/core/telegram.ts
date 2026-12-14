@@ -63,8 +63,8 @@ export const COMMANDS = ['start', 'danas', 'tjedan', 'digest'] as const;
 export type Command = (typeof COMMANDS)[number];
 
 export type Route =
-  | { kind: 'command'; command: Command; chatId: number }
-  | { kind: 'unknown'; chatId: number }
+  | { kind: 'command'; command: Command; chatId: number; messageId: number }
+  | { kind: 'unknown'; chatId: number; messageId: number }
   | {
       kind: 'star';
       callbackQueryId: string;
@@ -106,7 +106,8 @@ export function routeUpdate(update: TelegramUpdate, ownerChatId: number): Route 
   if (message) {
     if (!isOwner({ chatId: message.chat.id, fromId: message.from?.id }, ownerChatId)) return { kind: 'ignore' };
     const command = message.text === undefined ? null : (parseCommand(message.text) ?? quickButtonCommand(message.text));
-    return command ? { kind: 'command', command, chatId: message.chat.id } : { kind: 'unknown', chatId: message.chat.id };
+    const ids = { chatId: message.chat.id, messageId: message.message_id };
+    return command ? { kind: 'command', command, ...ids } : { kind: 'unknown', ...ids };
   }
   if (query) {
     if (!isOwner({ chatId: query.message?.chat.id, fromId: query.from.id }, ownerChatId)) return { kind: 'ignore' };

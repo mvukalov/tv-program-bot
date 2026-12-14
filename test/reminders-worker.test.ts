@@ -39,11 +39,15 @@ function fakeTelegram() {
         throw new Error('network down');
       }
       sent.push(text);
+      return sent.length;
     },
     editMessageText: async () => {
       throw new Error('not used');
     },
     answerCallbackQuery: async () => {
+      throw new Error('not used');
+    },
+    deleteMessages: async () => {
       throw new Error('not used');
     },
   };
@@ -138,6 +142,9 @@ describe('runReminders: reserve, send, release', () => {
 
     expect(await runReminders(t.db, tg.target, now)).toMatchObject({ reminders120: 1, reminders5: 0, failed: 0 });
     expect(tg.sent).toEqual(['⏰ Za 2 sata: 21:40 · HRT 3 · ' + title]);
+    expect(t.sqlite.prepare('SELECT chat_id, telegram_message_id, kind, scope, keep FROM messages').all()).toEqual([
+      { chat_id: CHAT_ID, telegram_message_id: 1, kind: 'other', scope: null, keep: 0 },
+    ]);
     expect(starRow(t, show.id)).toMatchObject({ reminded_2h_at: iso(now), reminded_5m_at: null });
 
     expect(await runReminders(t.db, tg.target, now + MIN)).toBeNull();

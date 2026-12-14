@@ -4,10 +4,12 @@
 import { describe, expect, it } from 'vitest';
 import { buildCard, MAX_MESSAGES_COMMAND, MAX_MESSAGES_CRON } from '../src/core/cards';
 import { toProgrammeRow } from '../src/core/ingest';
+import type { DigestMode } from '../src/core/digest';
 import { TEXT } from '../src/core/messages';
 import type { Programme } from '../src/core/types';
 import { runDigest } from '../src/worker/digest';
 import type { DigestConfig } from '../src/worker/env';
+import { withMessageLog } from '../src/worker/messageLog';
 import { addStar, META_LAST_INGEST_AT, metaKeysWithPrefix, setMeta, upsertProgrammes } from '../src/worker/store';
 import type { TelegramClient } from '../src/worker/telegramApi';
 import { createTestD1 } from './d1Sqlite';
@@ -42,7 +44,7 @@ interface Sent {
 
 /** SQLite D1 with the programmes and a fresh ingest, plus an API that can fail at the n-th message (1-based). */
 async function setup(programmes: readonly Programme[], ingestAt = now - HOUR) {
-  const { db } = createTestD1();
+  const { db, sqlite, counter } = createTestD1();
   await upsertProgrammes(db, programmes.map((p) => toProgrammeRow({ programme: p, kind: 'documentary' }, now - HOUR)));
   await setMeta(db, META_LAST_INGEST_AT, new Date(ingestAt).toISOString());
   const sent: Sent[] = [];
@@ -51,12 +53,19 @@ async function setup(programmes: readonly Programme[], ingestAt = now - HOUR) {
     sendMessage: async (_chat, text, markup, silent = false, html = false) => {
       if (state.failAt === sent.length + 1) throw new Error('429');
       sent.push({ text, markup, silent, html });
+      return sent.length;
     },
     editMessageText: async () => {},
     answerCallbackQuery: async () => {},
+    deleteMessages: async () => {},
   };
   const marked = async () => [...(await metaKeysWithPrefix(db, 'digest:2026-12-14:'))].sort();
-  return { db, api, sent, state, marked };
+  /** One run as the Worker does it: the message log is written at the end, also after a failure. */
+  const run = (mode: DigestMode, when = now) =>
+    withMessageLog(db, when, (log) => runDigest(api, db, config, 42, when, mode, log));
+  const logged = () =>
+    sqlite.prepare('SELECT telegram_message_id AS id, kind, for_date, scope FROM messages ORDER BY id').all();
+  return { db, api, sent, state, marked, run, logged, counter };
 }
 
 describe('runDigest cards', () => {
@@ -65,7 +74,7 @@ describe('runDigest cards', () => {
       const monday = onDay(14, 2);
       const t = await setup(monday);
       await addStar(t.db, monday[1]!.id, now);
-      const run = await runDigest(t.api, t.db, config, 42, now, mode);
+      const run = await t.run(mode);
       expect(run).toEqual({ sent: 5, cards: 2, skipped: 0, heldBack: 0, warned: false });
       expect(t.sent.map((m) => m.text)).toEqual([
         '<b>📺 PONEDJELJAK, 14. 12.</b>\n2 dokumentarca · 16–24 h',
@@ -101,7 +110,7 @@ describe('runDigest cards', () => {
   for (const [mode, cap] of [['cron', MAX_MESSAGES_CRON], ['force', MAX_MESSAGES_COMMAND]] as const) {
     it(`${mode}: at most ${cap} messages, the last one says how many programmes were skipped`, async () => {
       const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)));
-      const run = await runDigest(t.api, t.db, config, 42, now, mode);
+      const run = await t.run(mode);
       expect(t.sent).toHaveLength(cap);
       expect(run).toMatchObject({ sent: 5, cards: cap - 6, skipped: 50 - (cap - 6) });
       expect(t.sent.at(-1)?.html).toBe(false);
@@ -110,7 +119,7 @@ describe('runDigest cards', () => {
       // The cut is final: every day is marked, so the next hour sends nothing.
       if (mode === 'cron') {
         expect(await t.marked()).toEqual(KEYS);
-        expect((await runDigest(t.api, t.db, config, 42, now + HOUR, 'cron')).sent).toBe(0);
+        expect((await t.run('cron', now + HOUR)).sent).toBe(0);
         expect(t.sent).toHaveLength(cap);
       }
     });
@@ -118,40 +127,42 @@ describe('runDigest cards', () => {
 
   it('the data warning counts towards the cap', async () => {
     const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)), now - 48 * HOUR);
-    const run = await runDigest(t.api, t.db, config, 42, now, 'cron');
+    const run = await t.run('cron');
     expect(run.warned).toBe(true);
     expect(t.sent[0]).toMatchObject({ text: TEXT.staleData, html: false });
     expect(t.sent).toHaveLength(MAX_MESSAGES_CRON);
   });
 
   it('worst case (messages and D1 queries together) stays at or below the 50 subrequests of Workers Free', async () => {
-    // Interim: the send queue (Phase 2) removes the cap.
     const FREE_SUBREQUESTS = 50;
     for (const mode of ['cron', 'force'] as const) {
       const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)), now - 48 * HOUR);
-      let queries = 0;
-      const counting = {
-        prepare: (sql: string) => {
-          queries++;
-          return t.db.prepare(sql);
-        },
-      } as unknown as D1Database;
-      await runDigest(t.api, counting, config, 42, now, mode);
-      expect(queries).toBe(mode === 'cron' ? 10 : 3);
-      expect(t.sent.length + queries).toBeLessThanOrEqual(FREE_SUBREQUESTS);
+      t.counter.queries = 0;
+      await t.run(mode);
+      // The webhook adds 2 to force: the log lookup and a navigation reply that fails (see navigation.test.ts).
+      expect(t.counter.queries).toBe(mode === 'cron' ? 10 : 3);
+      expect(t.sent.length + t.counter.queries + (mode === 'cron' ? 0 : 2)).toBe(FREE_SUBREQUESTS);
     }
   });
 
   it('interrupted in the middle of a day: that day is not marked and the next run sends it whole', async () => {
     const t = await setup([...onDay(14, 2), ...onDay(15, 3), ...onDay(16, 1)]);
     t.state.failAt = 6; // Monday: 3 messages; Tuesday: heading, first card, then the failure.
-    await expect(runDigest(t.api, t.db, config, 42, now, 'cron')).rejects.toThrow('429');
+    await expect(t.run('cron')).rejects.toThrow('429');
     expect(t.sent).toHaveLength(5);
     expect(await t.marked()).toEqual(KEYS.slice(0, 1));
+    // What was sent is logged; only the complete day can be navigated to.
+    expect(t.logged()).toEqual([
+      { id: 1, kind: 'heading', for_date: '2026-12-14', scope: 'week' },
+      { id: 2, kind: 'card', for_date: '2026-12-14', scope: 'week' },
+      { id: 3, kind: 'card', for_date: '2026-12-14', scope: 'week' },
+      { id: 4, kind: 'heading', for_date: '2026-12-15', scope: null },
+      { id: 5, kind: 'card', for_date: '2026-12-15', scope: null },
+    ]);
 
     t.state.failAt = 0;
     t.sent.length = 0;
-    const run = await runDigest(t.api, t.db, config, 42, now + HOUR, 'cron');
+    const run = await t.run('cron', now + HOUR);
     expect(run).toMatchObject({ sent: 4, cards: 4 });
     expect(t.sent[0]?.text).toBe('<b>📺 UTORAK, 15. 12.</b>\n3 dokumentarca · 16–24 h');
     expect(t.sent.some((m) => m.text.includes('D14-'))).toBe(false);
@@ -161,7 +172,7 @@ describe('runDigest cards', () => {
   it('a failed skipped line leaves the last day unmarked', async () => {
     const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)));
     t.state.failAt = MAX_MESSAGES_CRON;
-    await expect(runDigest(t.api, t.db, config, 42, now, 'cron')).rejects.toThrow('429');
+    await expect(t.run('cron')).rejects.toThrow('429');
     expect(await t.marked()).toEqual(KEYS.slice(0, 4));
   });
 });

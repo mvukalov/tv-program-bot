@@ -296,6 +296,9 @@ export const TEXT = {
     'Ili koristi gumbe ispod polja za poruku.',
   unknown: 'Ne razumijem. Naredbe: /danas, /tjedan, /digest, /start.',
   weekend: 'Danas je vikend, bot prati samo radne dane.',
+  /** Sent as a reply to a schedule that is already in the chat. */
+  navigateToday: 'Današnji raspored ↑',
+  navigateWeek: 'Tjedni raspored ↑',
   staleData: 'Raspored nije svježe učitan, pa pregled može biti nepotpun. Provjeri dnevni ingest u GitHub Actions.',
   starAdded: `${STARRED_MARKER} Spremljeno`,
   starRemoved: 'Uklonjeno',

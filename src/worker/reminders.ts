@@ -1,7 +1,8 @@
-import { isEmptyPlan, planReminders, REMINDER_LOOKAHEAD_MIN } from '../core/reminders';
+import { isEmptyPlan, planReminders, REMINDER_LOOKAHEAD_MIN, type ReminderPlan } from '../core/reminders';
 import { MINUTE_MS } from '../core/time';
+import { logError } from './log';
+import { sendOther, withMessageLog, type MessageLog } from './messageLog';
 import { pendingWork, releaseNotice, releaseReminder, reserveNotice, reserveReminder } from './store';
-import { logError } from './telegram';
 import type { TelegramClient } from './telegramApi';
 
 /** Built only when there is something to send, so an idle minute parses no env and creates no client. */
@@ -27,7 +28,16 @@ export async function runReminders(db: D1Database, target: TelegramTarget, now: 
   if (work.upcomingStarred.length === 0 && work.notices.length === 0) return null;
   const plan = planReminders({ now, ...work });
   if (isEmptyPlan(plan)) return null;
+  return withMessageLog(db, now, (log) => executePlan(db, target, plan, now, log));
+}
 
+async function executePlan(
+  db: D1Database,
+  target: TelegramTarget,
+  plan: ReminderPlan,
+  now: number,
+  log: MessageLog,
+): Promise<ReminderRun> {
   const at = new Date(now).toISOString();
   const run: ReminderRun = {
     noticesSent: 0,
@@ -43,7 +53,7 @@ export async function runReminders(db: D1Database, target: TelegramTarget, now: 
   const send = async (text: string): Promise<boolean> => {
     try {
       telegram ??= target();
-      await telegram.api.sendMessage(telegram.chatId, text);
+      await sendOther(telegram.api, telegram.chatId, log, text);
       return true;
     } catch (err) {
       logError('reminders: send failed', err);

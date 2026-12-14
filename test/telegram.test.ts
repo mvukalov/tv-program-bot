@@ -107,24 +107,24 @@ describe('TelegramUpdateSchema and routeUpdate', () => {
       message: { message_id: 10, date: 1, chat: ownerChat, from: { id: OWNER, is_bot: false }, text: '/danas', entities: [] },
     });
     expect(update.message).toEqual({ message_id: 10, chat: { id: OWNER }, from: { id: OWNER }, text: '/danas' });
-    expect(routeUpdate(update, OWNER)).toEqual({ kind: 'command', command: 'danas', chatId: OWNER });
+    expect(routeUpdate(update, OWNER)).toEqual({ kind: 'command', command: 'danas', chatId: OWNER, messageId: 10 });
   });
 
   it('answers other owner messages (text or not) with the hint route', () => {
     const text = parse({ update_id: 2, message: { message_id: 11, chat: ownerChat, from: { id: OWNER }, text: 'bok' } });
     const sticker = parse({ update_id: 3, message: { message_id: 12, chat: ownerChat, from: { id: OWNER }, sticker: {} } });
-    expect(routeUpdate(text, OWNER)).toEqual({ kind: 'unknown', chatId: OWNER });
-    expect(routeUpdate(sticker, OWNER)).toEqual({ kind: 'unknown', chatId: OWNER });
+    expect(routeUpdate(text, OWNER)).toEqual({ kind: 'unknown', chatId: OWNER, messageId: 11 });
+    expect(routeUpdate(sticker, OWNER)).toEqual({ kind: 'unknown', chatId: OWNER, messageId: 12 });
   });
 
   it('routes an owner quick button tap like its command; a near miss gets the hint', () => {
     const tap = (text: string, chatId = OWNER, fromId = OWNER) =>
       routeUpdate(parse({ update_id: 7, message: { message_id: 13, chat: { id: chatId }, from: { id: fromId }, text } }), OWNER);
-    expect(tap(QUICK_BUTTON_WEEK)).toEqual({ kind: 'command', command: 'digest', chatId: OWNER });
-    expect(tap(QUICK_BUTTON_TODAY)).toEqual({ kind: 'command', command: 'danas', chatId: OWNER });
-    expect(tap(QUICK_BUTTON_STARRED)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
-    for (const label of LEGACY_QUICK_BUTTONS_STARRED) expect(tap(label)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER });
-    expect(tap('Danas')).toEqual({ kind: 'unknown', chatId: OWNER });
+    expect(tap(QUICK_BUTTON_WEEK)).toEqual({ kind: 'command', command: 'digest', chatId: OWNER, messageId: 13 });
+    expect(tap(QUICK_BUTTON_TODAY)).toEqual({ kind: 'command', command: 'danas', chatId: OWNER, messageId: 13 });
+    expect(tap(QUICK_BUTTON_STARRED)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER, messageId: 13 });
+    for (const label of LEGACY_QUICK_BUTTONS_STARRED) expect(tap(label)).toEqual({ kind: 'command', command: 'tjedan', chatId: OWNER, messageId: 13 });
+    expect(tap('Danas')).toEqual({ kind: 'unknown', chatId: OWNER, messageId: 13 });
     expect(tap(QUICK_BUTTON_TODAY, 987, 987)).toEqual({ kind: 'ignore' });
     expect(tap(QUICK_BUTTON_TODAY, -100, OWNER)).toEqual({ kind: 'ignore' });
   });
