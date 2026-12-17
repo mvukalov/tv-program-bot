@@ -65,7 +65,14 @@ export interface TelegramClient {
     html?: boolean,
     replyTo?: number,
   ): Promise<number | null>;
-  editMessageText(chatId: number, messageId: number, text: string, replyMarkup?: InlineKeyboardMarkup): Promise<void>;
+  /** `html`: as for sendMessage (the schedule view is HTML, old list messages are plain). */
+  editMessageText(
+    chatId: number,
+    messageId: number,
+    text: string,
+    replyMarkup?: InlineKeyboardMarkup,
+    html?: boolean,
+  ): Promise<void>;
   answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void>;
   /** At most 100 ids. Telegram skips messages it cannot find. */
   deleteMessages(chatId: number, messageIds: readonly number[]): Promise<void>;
@@ -115,12 +122,13 @@ export function telegramClient(token: string, fetchFn: FetchLike = fetch): Teleg
       const sent = SentMessageSchema.safeParse(result);
       return sent.success ? sent.data.message_id : null;
     },
-    editMessageText: async (chatId, messageId, text, replyMarkup) => {
+    editMessageText: async (chatId, messageId, text, replyMarkup, html = false) => {
       await call('editMessageText', {
         chat_id: chatId,
         message_id: messageId,
         text,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        ...(html ? { parse_mode: 'HTML' } : {}),
       });
     },
     answerCallbackQuery: async (callbackQueryId, text) => {

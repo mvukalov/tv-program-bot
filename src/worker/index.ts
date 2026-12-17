@@ -84,7 +84,7 @@ async function scheduledDigest(bindings: Bindings, now: number): Promise<void> {
     const run = await withMessageLog(bindings.DB, now, (log) =>
       runDigest(api, bindings.DB, digestConfig(env), env.TELEGRAM_CHAT_ID, now, 'cron', log),
     );
-    console.log(`digest: sent ${run.sent}, cards ${run.cards}, skipped ${run.skipped}, held back ${run.heldBack}, warned ${run.warned}`);
+    console.log(`digest: sent ${run.sent}, days ${run.days}, programmes ${run.programmes}, held back ${run.heldBack}, warned ${run.warned}`);
   } catch (err) {
     // Not rethrown: the runtime would log the whole error. The next hourly run retries the unsent days.
     logError('digest: failed', err);

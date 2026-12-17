@@ -1,4 +1,5 @@
-import type { CardAction } from './cards';
+/** What a schedule star button says: set the star ("s:") or remove it ("u:"). */
+export type StarAction = 'set' | 'unset';
 
 /** Outcome of a tap on a list button. */
 export type StarDecision =
@@ -21,22 +22,20 @@ export function toggleStar(input: { programme: { start: number } | null; isStarr
   return { action: 'add' };
 }
 
-/** Outcome of a tap on a card button. `write`: false when D1 already is in the requested state. */
+/** Outcome of a tap on a schedule star button. `write`: false when D1 already is in the requested state. */
 export type CardDecision =
   | { action: 'set'; write: boolean }
   | { action: 'unset'; write: boolean }
-  /** Description button: only the view changes, also after the start. */
-  | { action: 'open' }
-  | { action: 'close' }
   | { action: 'missing' }
   | { action: 'started' };
 
 /**
- * Card tap: does what the button says, whatever the card looked like. Idempotent: an existing star is not written
- * again (its reminder state stays). Removing is always allowed, also after the start or when the programme is gone.
+ * Star tap in the schedule view: does what the button says, whatever the message looked like. Idempotent: an
+ * existing star is not written again (its reminder state stays). Removing is always allowed, also after the start or
+ * when the programme is gone.
  */
 export function decideCardTap(input: {
-  action: CardAction;
+  action: StarAction;
   programme: { start: number } | null;
   isStarred: boolean;
   now: number;
@@ -44,7 +43,6 @@ export function decideCardTap(input: {
   const { action, programme, isStarred, now } = input;
   if (action === 'unset' && isStarred) return { action: 'unset', write: true };
   if (programme === null) return { action: 'missing' };
-  if (action === 'open' || action === 'close') return { action };
   if (action === 'unset') return { action: 'unset', write: false };
   if (isStarred) return { action: 'set', write: false };
   return programme.start <= now ? { action: 'started' } : { action: 'set', write: true };

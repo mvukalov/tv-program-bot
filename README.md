@@ -85,8 +85,22 @@ nightly cleanup deletes them from the chat, except the newest `/start` reply, wh
 does not delete messages older than 48 hours, so older rows are only dropped from the log. The Sunday digest therefore
 disappears on Monday at 00:00; stars and reminders stay.
 
-A second `/danas` or `/digest` does not send the schedule again: while its headings are logged, the bot replies to the
-first one with a short link. Messages sent before migration `0003` are not logged, so delete those by hand once.
+A second `/danas` or `/digest` does not send the schedule again: while its schedule message is logged, the bot replies to
+it with a short link. Messages sent before migration `0003` are not logged, so delete those by hand once.
+
+## Schedule message
+
+`/danas`, `/digest` and the Sunday digest each send ONE message (`src/core/schedule.ts`), edited in place on every tap:
+
+- List view: one day, a row per programme (`☆` / `⭐ HH:MM title` saves or removes the star, `Opis` opens the
+  description) and day tabs (`Pon` to `Pet`, only days with programmes, the selected one marked `•`) as the last row.
+- Detail view: one programme with its description, a save or remove button and `← Natrag na popis`.
+- `callback_data`: `s:<id>` / `u:<id>` set or remove the star (idempotent), `v:<id>` opens the detail view,
+  `b:<YYYY-MM-DD>` and `d:<YYYY-MM-DD>` show a day's list; the last three never write to D1. The view is read from the
+  message's own keyboard (a `d:` tab means list, a `b:` button detail), nothing is stored.
+- Programme cards from before this view (no `d:` or `b:` button) only answer "Ova poruka je zastarjela"; old list
+  messages (`t:`, `x:`) still work.
+- Subrequests (Workers Free: 50): a star tap 4, other taps 3, `/digest` at most 6, the Sunday cron at most 7.
 
 ## CPU limit (Workers Free: 10 ms per request)
 
