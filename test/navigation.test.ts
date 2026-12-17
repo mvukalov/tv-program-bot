@@ -2,7 +2,6 @@
 // oxlint-disable-next-line typescript/triple-slash-reference
 /// <reference path="../src/worker/worker-configuration.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_MESSAGES_COMMAND } from '../src/core/cards';
 import { toProgrammeRow } from '../src/core/ingest';
 import { TEXT } from '../src/core/messages';
 import type { Programme } from '../src/core/types';
@@ -39,7 +38,7 @@ async function setup(programmes: readonly Programme[], ingestAt = now - 60 * MIN
   const t = createTestD1();
   await upsertProgrammes(t.db, programmes.map((p) => toProgrammeRow({ programme: p, kind: 'documentary' }, now)));
   await setMeta(t.db, META_LAST_INGEST_AT, new Date(ingestAt).toISOString());
-  const sent: { id: number; text: string; silent: boolean; replyTo: number | undefined }[] = [];
+  const sent: { id: number; text: string; silent: boolean; replyTo: number | undefined; html: boolean }[] = [];
   let nextId = 100;
   const state: {
     /** sendMessage attempts, failed ones included. */
@@ -50,12 +49,12 @@ async function setup(programmes: readonly Programme[], ingestAt = now - 60 * MIN
     brokenLog: boolean;
   } = { attempts: 0, replyError: null, failAtAttempt: 0, brokenLog: false };
   const api: TelegramClient = {
-    sendMessage: async (_chat, text, _markup, silent = false, _html = false, replyTo = undefined) => {
+    sendMessage: async (_chat, text, _markup, silent = false, html = false, replyTo = undefined) => {
       state.attempts++;
       if (state.attempts === state.failAtAttempt) throw new TelegramApiError('sendMessage', 429, 'Too Many Requests');
       if (replyTo !== undefined && state.replyError) throw state.replyError;
       const id = nextId++;
-      sent.push({ id, text, silent, replyTo });
+      sent.push({ id, text, silent, replyTo, html });
       return id;
     },
     editMessageText: async () => {},
@@ -103,7 +102,6 @@ describe('message log', () => {
     expect(t.rows()).toEqual([
       { id: 100, kind: 'user', for_date: null, scope: null, keep: 0 },
       { id: 101, kind: 'heading', for_date: '2026-12-14', scope: 'day', keep: 0 },
-      { id: 102, kind: 'card', for_date: '2026-12-14', scope: 'day', keep: 0 },
     ]);
   });
 
@@ -134,33 +132,34 @@ describe('message log', () => {
   it('a broken log changes nothing about sending', async () => {
     const t = await setup(onDay(14, 2));
     t.state.brokenLog = true;
-    expect(await t.say('/danas')).toHaveLength(3);
-    expect(await t.say('/danas')).toHaveLength(3);
+    expect(await t.say('/danas')).toHaveLength(1);
+    expect(await t.say('/danas')).toHaveLength(1);
     expect(console.error).toHaveBeenCalledWith('messages: log failed: Error: D1 down');
     expect(console.error).toHaveBeenCalledWith('telegram: message log not read: Error: D1 down');
   });
 
-  it('an interrupted day is logged without scope and is sent again by the next tap', async () => {
+  it('a failed send logs no schedule message, so the next tap sends it again', async () => {
     const t = await setup(onDay(14, 2));
-    t.state.failAtAttempt = 3;
-    expect(await t.say('/danas')).toHaveLength(2);
-    expect(t.rows("kind IN ('heading', 'card')").map((r) => r.scope)).toEqual([null, null]);
+    t.state.failAtAttempt = 1;
+    expect(await t.say('/danas')).toHaveLength(0);
+    expect(t.rows("kind = 'heading'")).toEqual([]);
     t.state.failAtAttempt = 0;
-    expect(await t.say('/danas')).toHaveLength(3);
+    expect(await t.say('/danas')).toHaveLength(1);
   });
 });
 
 describe('navigation on the second tap', () => {
   for (const [command, button, text] of [
-    ['/danas', '📆 Danas', 'Današnji raspored ↑'],
-    ['/digest', '📅 Tjedan', 'Tjedni raspored ↑'],
+    ['/danas', '📆 Danas', TEXT.navigateToday],
+    ['/digest', '📅 Tjedan', TEXT.navigateWeek],
   ] as const) {
-    it(`${command}: the second tap only replies, silently, to the first heading`, async () => {
+    it(`${command}: the second tap only replies, silently and as HTML, to the schedule message`, async () => {
       const t = await setup([...onDay(14, 2), ...onDay(16, 1)]);
       const first = await t.say(command);
-      expect(first.length).toBeGreaterThan(1);
+      expect(first).toHaveLength(1);
+      expect(first[0]).toMatchObject({ html: true, silent: false });
       for (const again of [command, button]) {
-        expect(await t.say(again)).toEqual([{ id: expect.any(Number), text, silent: true, replyTo: first[0]!.id }]);
+        expect(await t.say(again)).toEqual([{ id: expect.any(Number), text, silent: true, replyTo: first[0]!.id, html: true }]);
       }
       expect(t.rows().at(-1)).toMatchObject({ kind: 'other', scope: null });
     });
@@ -193,17 +192,26 @@ describe('navigation on the second tap', () => {
   it('/danas and /digest do not navigate to each other', async () => {
     const t = await setup(onDay(14, 1));
     await t.say('/digest');
-    expect(await t.say('/danas')).toHaveLength(2);
+    expect((await t.say('/danas')).map((m) => m.replyTo)).toEqual([undefined]);
   });
 
-  it('/digest needs a heading for every day it would send', async () => {
+  it('/digest navigates only to the message of the same first day', async () => {
     const t = await setup(onDay(16, 1));
     await t.say('/digest');
-    // Tuesday: the range is now Tuesday to the next Monday, which is not in the chat.
+    // Tuesday: the range now starts on Tuesday, so Monday's message is not a target.
     vi.setSystemTime(now + 24 * 60 * MIN);
     const sent = await t.say('/digest');
-    expect(sent.some((m) => m.text.includes('D16-1'))).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text.startsWith('<b>SRIJEDA, 16. 12.</b>')).toBe(true);
     expect(sent.some((m) => m.text === TEXT.navigateWeek)).toBe(false);
+  });
+
+  it('an old card heading of the same scope and day is still a target (until the nightly cleanup)', async () => {
+    const t = await setup(onDay(14, 1));
+    const insert =
+      "INSERT INTO messages (chat_id, telegram_message_id, kind, for_date, scope, created_at) VALUES (?, 50, 'heading', '2026-12-14', 'day', 'x')";
+    t.sqlite.prepare(insert).run(OWNER);
+    expect((await t.say('/danas'))[0]).toMatchObject({ text: TEXT.navigateToday, replyTo: 50 });
   });
 
   it('an empty /danas is not a target: the next tap reads the schedule again', async () => {
@@ -212,16 +220,19 @@ describe('navigation on the second tap', () => {
     expect((await t.say('/danas')).map((m) => m.text)).toEqual(['Nema dokumentaraca.']);
   });
 
-  for (const command of ['/danas', '/digest'] as const) {
-    it(`${command} worst case, with a failed navigation reply, uses exactly the 50 subrequests of Workers Free`, async () => {
-      const days = command === '/danas' ? onDay(14, 60) : [14, 15, 16, 17, 18].flatMap((d) => onDay(d, 12));
+  for (const [command, budget] of [
+    ['/danas', 5],
+    ['/digest', 6],
+  ] as const) {
+    it(`${command} worst case, with a failed navigation reply, uses ${budget} subrequests`, async () => {
+      const days = [14, 15, 16, 17, 18].flatMap((d) => onDay(d, 45));
       const t = await setup(days, now - 48 * 60 * MIN); // stale data: /digest also sends the warning
       await t.say(command);
       t.state.replyError = tooOld();
       const sent = await t.say(command);
-      expect(sent).toHaveLength(MAX_MESSAGES_COMMAND);
-      expect(sent.some((m) => m.text === TEXT.staleData)).toBe(command === '/digest');
-      expect(t.state.attempts + t.counter.queries).toBe(50);
+      // Log lookup, failed reply, one read batch, the warning (/digest), the schedule, the log write.
+      expect(sent.map((m) => m.text === TEXT.staleData)).toEqual(command === '/digest' ? [true, false] : [false]);
+      expect(t.state.attempts + t.counter.queries).toBe(budget);
     });
   }
 });

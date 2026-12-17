@@ -13,7 +13,10 @@ export const DELETE_CHUNK_SIZE = 100;
 /** Most messages one cleanup deletes (10 Telegram calls); the rest waits for the next night. */
 export const CLEANUP_MAX_MESSAGES = 1000;
 
-/** heading and card: a day's schedule; other: every other bot message; user: the owner's own message. */
+/**
+ * heading: the schedule message (list view) of a scope and day; card: a programme card, no longer sent but still in
+ * older rows; other: every other bot message; user: the owner's own message.
+ */
 export type MessageKind = 'heading' | 'card' | 'other' | 'user';
 /** Which command a day's messages answer: day = /danas, week = /digest and the Sunday digest. */
 export type MessageScope = 'day' | 'week';
@@ -22,9 +25,9 @@ export interface LoggedMessage {
   chatId: number;
   telegramMessageId: number;
   kind: MessageKind;
-  /** Zagreb day key of a heading or card, otherwise null. */
+  /** Zagreb day key of a heading (the first day of its range) or an old card, otherwise null. */
   forDate: string | null;
-  /** Null: never a navigation target (also a day whose sending was interrupted). */
+  /** Null: never a navigation target. */
   scope: MessageScope | null;
   /** The nightly cleanup leaves the message in the chat. */
   keep: boolean;
@@ -50,8 +53,9 @@ export interface LoggedHeading {
 }
 
 /**
- * The message a repeated command replies to: the first day's heading, but only when every day has one. The newest
- * heading of a day wins (Telegram message ids grow within a chat). Null: send the schedule.
+ * The message a repeated command replies to: the heading of the first day in `dayKeys`, only when every one has a
+ * heading. The Worker passes one day (the first day of the schedule range), so it is that day's schedule message.
+ * The newest heading of a day wins (Telegram message ids grow within a chat). Null: send the schedule.
  */
 export function navigationTarget(headings: readonly LoggedHeading[], dayKeys: readonly string[]): number | null {
   const newest = new Map<string, number>();

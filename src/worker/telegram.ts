@@ -1,14 +1,3 @@
-import {
-  buildCard,
-  cardViewAfter,
-  MAX_MESSAGES_COMMAND,
-  parseCardCallback,
-  plainMessage,
-  planCards,
-  skippedLine,
-  todayMessages,
-  type CardAction,
-} from '../core/cards';
 import { nextDigestDays, selectForDay } from '../core/digest';
 import { navigationTarget, type MessageScope } from '../core/messageLog';
 import {
@@ -23,6 +12,15 @@ import {
   type DayView,
   type KeyboardButton,
 } from '../core/messages';
+import {
+  buildDetailView,
+  buildListView,
+  keyboardView,
+  parseScheduleCallback,
+  pickDay,
+  type ScheduleCallback,
+  type ScheduleDay,
+} from '../core/schedule';
 import { decideCardTap, toggleStar } from '../core/stars';
 import {
   isMessageNotModified,
@@ -33,11 +31,20 @@ import {
   type Route,
 } from '../core/telegram';
 import { dayKeyOf, isoWeekday } from '../core/time';
-import { runDigest, sendDay } from './digest';
+import type { Programme } from '../core/types';
+import { runDigest } from './digest';
 import type { DigestConfig, TelegramEnv } from './env';
 import { logError } from './log';
-import { sendOther, withMessageLog, type MessageLog } from './messageLog';
-import { addStar, loggedHeadings, programmesByIds, programmesInRange, removeStar, starredAmong, starredNotEnded } from './store';
+import { sendOther, sendView, withMessageLog, type MessageLog } from './messageLog';
+import {
+  addStar,
+  loggedHeadings,
+  programmesByIds,
+  removeStar,
+  scheduleData,
+  starredAmong,
+  starredNotEnded,
+} from './store';
 import { quickReplyKeyboard, TelegramApiError, toInlineKeyboard, type TelegramClient } from './telegramApi';
 
 export interface TelegramDeps {
@@ -93,13 +100,11 @@ async function handleRoute(route: Route, deps: TelegramDeps): Promise<void> {
       });
       return;
     case 'star': {
-      const card = parseCardCallback(route.data);
-      if (card !== null) {
-        await onCardTap(route, card, deps);
-        return;
-      }
+      // Old list messages ("t:", "x:") keep their own handlers; everything else is the schedule view.
       const view = parseViewCallback(route.data);
-      await (view === null ? onStarTap(route, deps) : onViewTap(route, view, deps));
+      if (view !== null) await onViewTap(route, view, deps);
+      else if (parseStarCallback(route.data) !== null) await onStarTap(route, deps);
+      else await onScheduleTap(route, parseScheduleCallback(route.data), deps);
       return;
     }
     default: {
@@ -110,10 +115,10 @@ async function handleRoute(route: Route, deps: TelegramDeps): Promise<void> {
 }
 
 /**
- * Second tap on "Danas" or "Tjedan": when every requested day already has a heading in the chat, answers with a short
- * silent reply to the first one instead of sending the schedule again. False: send it (nothing logged, the log cannot
- * be read, or Telegram refuses the reply with 400 because the heading is gone). Other failures (429, network) are
- * thrown: sending dozens of cards would not go better.
+ * Second tap on "Danas" or "Tjedan": when the schedule message of this scope and first day is in the chat, answers
+ * with a short silent reply to it instead of sending it again. False: send it (nothing logged, the log cannot be
+ * read, or Telegram refuses the reply with 400 because the message is gone). Other failures (429, network) are
+ * thrown.
  */
 async function navigate(
   { db, api }: TelegramDeps,
@@ -129,7 +134,7 @@ async function navigate(
   }
   if (target === null) return false;
   try {
-    await sendOther(api, chatId, log, text, { silent: true, replyTo: target });
+    await sendOther(api, chatId, log, text, { silent: true, replyTo: target, html: true });
     return true;
   } catch (err) {
     if (!(err instanceof TelegramApiError && err.errorCode === 400)) throw err;
@@ -147,28 +152,25 @@ async function handleCommand(command: Command, chatId: number, log: MessageLog, 
       await sendOther(api, chatId, log, TEXT.start, { markup: quickReplyKeyboard(), keep: true });
       return;
     case 'danas': {
-      if (!config.weekdays.includes(isoWeekday(dayKeyOf(now)))) {
+      const today = dayKeyOf(now);
+      if (!config.weekdays.includes(isoWeekday(today))) {
         console.log('telegram: /danas weekend');
         await sendOther(api, chatId, log, TEXT.weekend);
         return;
       }
-      const [today] = nextDigestDays(now, 1, config);
-      if (today === undefined) return;
-      const { dayKey } = today;
-      if (await navigate(deps, chatId, log, { scope: 'day', dayKeys: [dayKey], text: TEXT.navigateToday })) {
+      if (await navigate(deps, chatId, log, { scope: 'day', dayKeys: [today], text: TEXT.navigateToday })) {
         console.log('telegram: /danas navigated');
         return;
       }
-      const items = selectForDay(await programmesInRange(db, today.from, today.to, config.kinds), today, now, config);
-      const plan = planCards([{ dayKey, items }], MAX_MESSAGES_COMMAND);
-      const starred = await starredAmong(
-        db,
-        plan.days.flatMap((d) => d.items.map((p) => p.id)),
-      );
-      console.log(`telegram: /danas items=${items.length} skipped=${plan.skipped}`);
-      const messages = todayMessages(plan, starred, config.window);
-      if (plan.skipped > 0) messages.push(plainMessage(skippedLine(plan.skipped, 'danas')));
-      await sendDay(api, chatId, log, { dayKey, scope: 'day' }, messages);
+      const { days, starred } = await loadWeek(deps, now, null);
+      const items = days.find((d) => d.dayKey === today)?.items.length ?? 0;
+      console.log(`telegram: /danas items=${items}`);
+      // Nothing on any day: the plain line, never a navigation target.
+      if (days.every((d) => d.items.length === 0)) {
+        await sendOther(api, chatId, log, TEXT.emptyDay);
+        return;
+      }
+      await sendView(api, chatId, log, buildListView(days, today, starred, config.window), { scope: 'day', forDate: today });
       return;
     }
     case 'tjedan': {
@@ -178,13 +180,14 @@ async function handleCommand(command: Command, chatId: number, log: MessageLog, 
       return;
     }
     case 'digest': {
-      const dayKeys = nextDigestDays(now, config.dayCount, config).map((d) => d.dayKey);
+      const first = nextDigestDays(now, config.dayCount, config)[0];
+      const dayKeys = first ? [first.dayKey] : [];
       if (await navigate(deps, chatId, log, { scope: 'week', dayKeys, text: TEXT.navigateWeek })) {
         console.log('telegram: /digest navigated');
         return;
       }
       const run = await runDigest(api, db, config, chatId, now, 'force', log);
-      console.log(`telegram: /digest sent=${run.sent} cards=${run.cards} skipped=${run.skipped} heldBack=${run.heldBack} warned=${run.warned}`);
+      console.log(`telegram: /digest sent=${run.sent} days=${run.days} programmes=${run.programmes} heldBack=${run.heldBack} warned=${run.warned}`);
       return;
     }
     default: {
@@ -195,57 +198,126 @@ async function handleCommand(command: Command, chatId: number, log: MessageLog, 
 }
 
 /**
- * Card button: sets or removes the star ("s:" / "u:") or opens or closes the description ("o:" / "c:") as the button
- * says, then redraws the card to the star state in D1, so a stale card corrects itself (also when saving is refused
- * because the programme started). The callback query is always answered, even on errors; "o:" / "c:" without a toast.
+ * The days of the schedule range (from today, as the Sunday digest and /digest), with the programmes each shows and
+ * the stars, plus programme `id` when asked for. One D1 batch.
  */
-async function onCardTap(
+async function loadWeek(
+  { db, config }: TelegramDeps,
+  now: number,
+  id: string | null,
+): Promise<{ days: ScheduleDay[]; starred: Set<string>; programme: Programme | null }> {
+  const range = nextDigestDays(now, config.dayCount, config);
+  const first = range[0];
+  const last = range[range.length - 1];
+  const data = await scheduleData(db, {
+    id,
+    range: first && last ? { from: first.from, to: last.to } : null,
+    kinds: config.kinds,
+  });
+  return {
+    days: range.map((day) => ({ dayKey: day.dayKey, items: selectForDay(data.programmes, day, now, config) })),
+    starred: data.starred,
+    programme: data.programme,
+  };
+}
+
+/**
+ * A button of the schedule view. "d:" / "b:" show a day's list, "v:" a programme's detail view: they never write.
+ * "s:" / "u:" set or remove the star as the button says (decideCardTap, idempotent) and redraw the view the message
+ * is in, read from its own keyboard. A message without "d:" or "b:" buttons (a card from before, or no keyboard) only
+ * gets the stale toast: no edit, no write. The callback query is always answered, even on errors.
+ */
+async function onScheduleTap(
   route: Extract<Route, { kind: 'star' }>,
-  { action, id }: { action: CardAction; id: string },
-  { db, api }: TelegramDeps,
+  tapped: ScheduleCallback | null,
+  deps: TelegramDeps,
 ): Promise<void> {
+  const { db, config, api } = deps;
   let toast: string | undefined = TEXT.error;
   let outcome = 'error';
   try {
+    const message = route.message;
+    const view = keyboardView(message?.keyboard);
+    if (tapped === null || message === null || view === 'legacy') {
+      outcome = 'stale';
+      toast = TEXT.staleMessage;
+      return;
+    }
     const now = Date.now();
-    const [programmes, starred] = await Promise.all([programmesByIds(db, [id]), starredAmong(db, [id])]);
-    const programme = programmes[0] ?? null;
-    let isStarred = starred.has(id);
-    const decision = decideCardTap({ action, programme, isStarred, now });
-    switch (decision.action) {
-      case 'missing':
-        outcome = 'missing';
-        toast = TEXT.programmeMissing;
+    const today = dayKeyOf(now);
+    switch (tapped.action) {
+      case 'day':
+      case 'back': {
+        const { days, starred } = await loadWeek(deps, now, null);
+        const selected = pickDay(days, tapped.dayKey, today);
+        if (selected !== null) await editMessage(api, message, buildListView(days, selected, starred, config.window), true);
+        outcome = `${tapped.action} ${selected ?? 'none'}`;
+        toast = undefined;
         return;
-      case 'started':
-        toast = TEXT.programmeStarted;
-        break;
+      }
+      case 'view': {
+        const { programme, starred } = await scheduleData(db, { id: tapped.id, range: null, kinds: config.kinds });
+        if (programme === null) {
+          outcome = 'view missing';
+          toast = TEXT.programmeMissing;
+          return;
+        }
+        await editMessage(api, message, buildDetailView(programme, starred.has(programme.id), dayKeyOf(programme.start)), true);
+        outcome = 'view';
+        toast = undefined;
+        return;
+      }
       case 'set':
-        if (decision.write) await addStar(db, id, now);
-        isStarred = true;
-        toast = TEXT.starAdded;
-        break;
-      case 'unset':
-        if (decision.write) await removeStar(db, id);
-        isStarred = false;
-        toast = TEXT.starRemoved;
-        break;
-      case 'open':
-      case 'close':
-        // The redraw below is the whole effect: the error toast stays until it succeeds.
-        break;
+      case 'unset': {
+        const { id } = tapped;
+        // The detail view needs only the programme; the list view also the week.
+        const data =
+          view === 'list'
+            ? await loadWeek(deps, now, id)
+            : { ...(await scheduleData(db, { id, range: null, kinds: config.kinds })), days: [] };
+        const { programme, starred } = data;
+        const decision = decideCardTap({ action: tapped.action, programme, isStarred: starred.has(id), now });
+        outcome = `${view} ${decision.action}${'write' in decision && !decision.write ? ' (no change)' : ''}`;
+        switch (decision.action) {
+          case 'missing':
+            toast = TEXT.programmeMissing;
+            return;
+          case 'started':
+            toast = TEXT.programmeStarted;
+            break;
+          case 'set':
+            if (decision.write) await addStar(db, id, now);
+            starred.add(id);
+            toast = TEXT.starAdded;
+            break;
+          case 'unset':
+            if (decision.write) await removeStar(db, id);
+            starred.delete(id);
+            toast = TEXT.starRemoved;
+            break;
+          default: {
+            const unreachable: never = decision;
+            throw new Error(`unknown star decision ${JSON.stringify(unreachable)}`);
+          }
+        }
+        // A removed star of a programme that is gone: nothing to draw.
+        if (programme === null) return;
+        const dayKey = dayKeyOf(programme.start);
+        if (view === 'detail') {
+          await editMessage(api, message, buildDetailView(programme, starred.has(id), dayKey), true);
+          return;
+        }
+        const selected = pickDay(data.days, dayKey, today);
+        if (selected !== null) await editMessage(api, message, buildListView(data.days, selected, starred, config.window), true);
+        return;
+      }
       default: {
-        const unreachable: never = decision;
-        throw new Error(`unknown card decision ${JSON.stringify(unreachable)}`);
+        const unreachable: never = tapped;
+        throw new Error(`unknown schedule button ${JSON.stringify(unreachable)}`);
       }
     }
-    outcome = `${decision.action}${'write' in decision && !decision.write ? ' (no change)' : ''}`;
-    if (programme !== null && route.message !== null) {
-      await editMessage(api, route.message, buildCard(programme, isStarred, cardViewAfter(action, route.message.keyboard)));
-    }
-    if (decision.action === 'open' || decision.action === 'close') toast = undefined;
   } finally {
-    console.log(`telegram: card ${outcome}`);
+    console.log(`telegram: schedule ${outcome}`);
     await api.answerCallbackQuery(route.callbackQueryId, toast);
   }
 }
@@ -340,14 +412,19 @@ async function onViewTap(
   }
 }
 
-/** Edits a card or a list message in place. Only Telegram's exact "message is not modified" answer (double tap) is swallowed. */
+/**
+ * Edits a message in place: every edit of the bot goes through here. Telegram's exact "message is not modified"
+ * answer (a double tap, a tap on the selected day) counts as success; every other error is thrown. `html`: the
+ * schedule view; old list messages are plain.
+ */
 async function editMessage(
   api: TelegramClient,
   message: { chatId: number; messageId: number },
   rebuilt: { text: string; keyboard: KeyboardButton[][] },
+  html = false,
 ): Promise<void> {
   try {
-    await api.editMessageText(message.chatId, message.messageId, rebuilt.text, toInlineKeyboard(rebuilt.keyboard));
+    await api.editMessageText(message.chatId, message.messageId, rebuilt.text, toInlineKeyboard(rebuilt.keyboard), html);
   } catch (err) {
     if (!(err instanceof TelegramApiError && isMessageNotModified(err.errorCode, err.description))) throw err;
     notModifiedCount++;

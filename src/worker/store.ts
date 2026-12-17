@@ -94,6 +94,13 @@ export async function setMeta(db: D1Database, key: string, value: string): Promi
   await db.prepare(SET_META_SQL).bind(key, value).run();
 }
 
+/** Writes several meta keys with the same value in one batch (one query of the 50 per run). */
+export async function setMetas(db: D1Database, keys: readonly string[], value: string): Promise<void> {
+  if (keys.length === 0) return;
+  const stmt = db.prepare(SET_META_SQL);
+  await db.batch(keys.map((key) => stmt.bind(key, value)));
+}
+
 /** D1 allows at most 100 bound parameters per statement; a digest message has far fewer ids. */
 const MAX_IDS_PER_QUERY = 90;
 
@@ -106,6 +113,7 @@ const placeholders = (n: number, offset = 0): string =>
 const toProgrammes = (results: readonly unknown[]): Programme[] =>
   results.map((raw) => rowToProgramme(ProgrammeRowSchema.parse(raw)));
 
+/** Programmes of the given kinds starting in [from, to) (UTC ms), in start order. */
 const programmesInRangeStatement = (db: D1Database, from: number, to: number, kinds: readonly string[]): D1PreparedStatement =>
   db
     .prepare(
@@ -115,30 +123,64 @@ const programmesInRangeStatement = (db: D1Database, from: number, to: number, ki
     )
     .bind(new Date(from).toISOString(), new Date(to).toISOString(), ...kinds);
 
-/** Programmes of the given kinds starting in [from, to) (UTC ms), in start order. */
-export async function programmesInRange(
-  db: D1Database,
-  from: number,
-  to: number,
-  kinds: readonly string[],
-): Promise<Programme[]> {
-  const { results } = await programmesInRangeStatement(db, from, to, kinds).all();
-  return toProgrammes(results);
-}
+/**
+ * Starred programme ids among the programmes starting in [from, to), plus `id` when it is starred (null: none).
+ * The range is the same as programmesInRangeStatement's, so every listed programme has its star state.
+ */
+const starredStatement = (db: D1Database, from: number, to: number, id: string | null): D1PreparedStatement =>
+  db
+    .prepare(
+      `SELECT programme_id FROM starred
+       WHERE programme_id = ?3 OR programme_id IN (SELECT id FROM programmes WHERE start_utc >= ?1 AND start_utc < ?2)`,
+    )
+    .bind(new Date(from).toISOString(), new Date(to).toISOString(), id);
 
-/** What a digest reads: programmesInRange and meta.last_ingest_at, in one batch (one query of the 50 per run). */
+const toIdSet = (results: readonly { programme_id?: unknown }[]): Set<string> =>
+  new Set(results.flatMap((r) => (typeof r.programme_id === 'string' ? [r.programme_id] : [])));
+
+/**
+ * What a digest reads: the programmes in range, their stars and meta.last_ingest_at, in one batch (one query of the 50 per
+ * run).
+ */
 export async function digestData(
   db: D1Database,
   from: number,
   to: number,
   kinds: readonly string[],
-): Promise<{ programmes: Programme[]; lastIngestAt: string | null }> {
-  const [programmes, meta] = await db.batch<{ value?: unknown }>([
+): Promise<{ programmes: Programme[]; starred: Set<string>; lastIngestAt: string | null }> {
+  const [programmes, starred, meta] = await db.batch<{ value?: unknown; programme_id?: unknown }>([
     programmesInRangeStatement(db, from, to, kinds),
+    starredStatement(db, from, to, null),
     db.prepare('SELECT value FROM meta WHERE key = ?1').bind(META_LAST_INGEST_AT),
   ]);
   const value = meta?.results[0]?.value;
-  return { programmes: toProgrammes(programmes?.results ?? []), lastIngestAt: typeof value === 'string' ? value : null };
+  return {
+    programmes: toProgrammes(programmes?.results ?? []),
+    starred: toIdSet(starred?.results ?? []),
+    lastIngestAt: typeof value === 'string' ? value : null,
+  };
+}
+
+/**
+ * What a schedule view reads, in one batch (one query): the programmes starting in `range` (none when null), the
+ * programme `id` (none when null) and which of them are starred.
+ */
+export async function scheduleData(
+  db: D1Database,
+  { id, range, kinds }: { id: string | null; range: { from: number; to: number } | null; kinds: readonly string[] },
+): Promise<{ programme: Programme | null; programmes: Programme[]; starred: Set<string> }> {
+  // An empty range [0, 0) reads no programmes and no range stars.
+  const { from, to } = range ?? { from: 0, to: 0 };
+  const statements = [starredStatement(db, from, to, id)];
+  if (range) statements.push(programmesInRangeStatement(db, from, to, kinds));
+  if (id !== null) statements.push(db.prepare(`SELECT ${PROGRAMME_COLUMNS} FROM programmes WHERE id = ?1`).bind(id));
+  const results = await db.batch<{ programme_id?: unknown }>(statements);
+  const byId = id === null ? [] : toProgrammes(results.at(-1)?.results ?? []);
+  return {
+    programme: byId[0] ?? null,
+    programmes: range ? toProgrammes(results[1]?.results ?? []) : [],
+    starred: toIdSet(results[0]?.results ?? []),
+  };
 }
 
 /** Programmes by id (at most MAX_IDS_PER_QUERY ids); missing ids are simply absent. */

@@ -1,24 +1,51 @@
-# Current Feature
+# Current Feature: Single-message schedule (list view with day tabs)
 
 ## Status
 
-Not Started
+In Review
 
 ## Spec file
 
-<!-- Repo-relative path of the loaded spec. Filled by /feature load, used by /feature complete. -->
+context/features/single-message-schedule-spec.md
 
 ## Phase
 
-<!-- Loaded phase of a phased spec, or none. Filled by /feature load. -->
+none
 
 ## Goals
 
-<!-- Goals of the loaded feature or phase as checkable bullets. Filled by /feature load. -->
+- [x] Pure view builder in new `src/core/schedule.ts` (replaces `src/core/cards.ts`): list view (`<b>ČETVRTAK, 17. 12.</b>`, count line `N dokumentaraca · 16–24 h`, italic hint), one row per programme `[⭐|☆ HH:MM <title>]` (`s:`/`u:`) + `[Opis]` (`v:`), title cut to a named constant (~32, ends with `…`), last row day tabs `Pon Uto Sri Čet Pet` (`d:<YYYY-MM-DD>`), selected day `• Čet`
+- [x] Day tabs: days of `nextDigestDays(now, dayCount)` that have programmes, computed from `now` on every render; the selected day is always shown
+- [x] At most 40 programmes per day, then the line `Prikazano prvih 40.` (max 85 buttons)
+- [x] Empty selected day: bold day heading kept, then `Nema dokumentaraca.`, plus tabs if other days have data; `/danas` with no programmes at all keeps the current plain message without keyboard
+- [x] Detail view: `<b>HH:MM · HRT 1 · Title</b>`, status line `Nije u favoritima` / `Spremljeno u favorite`, description up to `CARD_DESC_MAX_CHARS` (omitted when empty); keyboard `[⭐ Spremi u favorite]` (`s:`) or `[☆ Ukloni iz favorita]` (`u:`) and `[← Natrag na popis]` (`b:<day of the programme>`)
+- [x] All dynamic text through `escapeHtml`; `parse_mode: 'HTML'` on sends and edits (`editMessageText` and `sendOther` get an `html` option)
+- [x] One callback parser (`parseScheduleCallback`) with the existing 64-byte check: `s:`/`u:` unchanged, new `v:<id>`, `b:<date>`, `d:<date>` (date validated); `o:`/`c:` no longer produced
+- [x] View derived from the message's own keyboard `callback_data` only: `d:` button = list, `b:` button = detail, neither = legacy card -> toast `Ova poruka je zastarjela, otvori raspored ponovno`, no edit, no D1 write
+- [x] `t:` / `x:` (old list messages) keep working unchanged (`onStarTap`, `onViewTap`, `toggleStar`, `buildDayMessage` stay)
+- [x] Star tap in list: redraw the list of the programme's day (whole message via `editMessageText`), toast `⭐ Spremljeno u favorite` / `Uklonjeno iz favorita`; in detail: redraw detail; `decideCardTap` reused (only `set`/`unset`): idempotent `s:`, `u:` always unstars, started -> `Već je počelo` and redraw without star, missing -> `Emisija više ne postoji`, no edit
+- [x] `v:` -> detail, `b:` / `d:` -> list of that day; never write to D1; a date no longer in range falls back to the first day with programmes
+- [x] Telegram 400 `message is not modified` treated as success on EVERY edit (one `editMessage` helper), with a test for each new edit path (`s:`/`u:` in list and detail, `v:`, `b:`, `d:`) plus the existing `x:` and `t:` paths
+- [x] One D1 read batch per tap (programme by id, week programmes, starred in range); budget: star tap 4, `v:`/`b:`/`d:` 3, stale 1 subrequest
+- [x] Entry points: `/danas` / `📆 Danas` one message, today selected, scope `day`; `/digest` / `📅 Tjedan` one message, today if in the window else the next day with data, scope `week`; Sunday cron one message for the coming week, Monday selected (or first day with data)
+- [x] Logging: the view message logged as `heading` with its scope right after the send, `forDate` = first day of the range; `navigationTarget` checks that one date; navigation text HTML `<b>↑ ↑ ↑ Raspored je gore ↑ ↑ ↑</b>` / `<b>↑ ↑ ↑ Tjedni raspored je gore ↑ ↑ ↑</b>` + `Tapni plavi citat iznad i chat skoči na njega.`; 400 on the reply sends the view again
+- [x] Cron: one send, then marks for all sent days in one D1 batch; held-back empty days (stale data) keep retrying hourly (a later run may send a new week message, rare, accepted)
+- [x] Budget tests pinned to new exact worst cases: command 6 (log read, failed nav reply, read batch, warning, view, log write), cron 7 (sent keys, data, warning, warning mark, view, day marks batch, log write)
+- [x] Remove card code: `buildCard`, `CardView`, `cardViewAfter`, `CARD_BUTTON_*`, `CARD_SILENT`, `MAX_MESSAGES_COMMAND/CRON` + temporary-cap comments, `planCards`, `CardDay`, `PlannedCardDay`, `CardPlan`, `skippedLine`, `cardDayMessages`, `todayMessages`, `plainMessage`, `OutgoingMessage`, `dayHeading`, `o:`/`c:` in `CardAction`, `parseCardCallback`, `cardCallbackData`; `sendDay`; `open`/`close` branches of `decideCardTap`; delete `src/core/cards.ts` and `test/cards.test.ts` (approved by name); `escapeHtml` and `CARD_DESC_MAX_CHARS` move to `schedule.ts`
+- [x] New strings in `TEXT` (`src/core/messages.ts`); toasts `starAdded`, `starRemoved`, `programmeMissing` updated per spec
+- [x] Tests: view builder (heading, hint, rows, markers, truncation, tabs, selected day, empty day, over 40, 64-byte callbacks), handlers (list star set/unset/repeated/started/missing, detail star, `v:`, `b:`, `d:`, not-modified 400, stale legacy card, `t:`/`x:` unchanged), entry points (Danas, Tjedan in/out of window, Sunday digest exactly one message, second tap navigation and 400 fallback), budget
+- [x] Update `README.md` and `context/project-overview.md`
+- [x] Quality gate: lint, typecheck, test, build
 
 ## Notes
 
-<!-- Constraints, branch name, does-not-include items, open questions. Filled by /feature load. -->
+- Branch: `feature/single-message-schedule` (not prescribed by the spec).
+- Plan approved 2026-12-17 with three decisions: `t:`/`x:` keep working (spec's "favourites view (t:/x:) not touched" wins over "old list message -> stale toast"; stale toast only for legacy cards); an empty selected day keeps the bold heading; a past date falls back to the first day with programmes.
+- Deleting `src/core/cards.ts` and `test/cards.test.ts` approved by name.
+- Old messages in the chat: legacy cards answer with the stale toast (star unchanged); old headings and "Još N emisija" lines have no buttons and go with the nightly cleanup (under 48 h); old `card` rows in `messages` stay valid (CHECK allows `card`), no migration. Old `heading` rows with the same scope and date may be a navigation target until the next cleanup (accepted).
+- Deploy: no migration; deploy, clear the chat by hand once, `/start`.
+- Out of scope: `⭐ Favoriti` / `/tjedan`, reminders, ingest, pinned message, Mini App, weekend window, send queue, cleanup time or rules.
+- Node prototype (`src/app`) unchanged; it still uses `buildDayMessage`.
 
 ## History
 

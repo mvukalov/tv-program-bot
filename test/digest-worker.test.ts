@@ -2,10 +2,10 @@
 // oxlint-disable-next-line typescript/triple-slash-reference
 /// <reference path="../src/worker/worker-configuration.d.ts" />
 import { describe, expect, it } from 'vitest';
-import { buildCard, MAX_MESSAGES_COMMAND, MAX_MESSAGES_CRON } from '../src/core/cards';
 import { toProgrammeRow } from '../src/core/ingest';
 import type { DigestMode } from '../src/core/digest';
 import { TEXT } from '../src/core/messages';
+import { buildListView } from '../src/core/schedule';
 import type { Programme } from '../src/core/types';
 import { runDigest } from '../src/worker/digest';
 import type { DigestConfig } from '../src/worker/env';
@@ -68,111 +68,135 @@ async function setup(programmes: readonly Programme[], ingestAt = now - HOUR) {
   return { db, api, sent, state, marked, run, logged, counter };
 }
 
-describe('runDigest cards', () => {
+const HINT = '<i>Tapni naslov da ga spremiš u favorite. Opis otvara cijeli opis.</i>';
+const tabs = (markup: unknown) =>
+  ((markup as { inline_keyboard: { text: string }[][] }).inline_keyboard.at(-1) ?? []).map((b) => b.text);
+
+describe('runDigest: one schedule message', () => {
   for (const mode of ['cron', 'force'] as const) {
-    it(`${mode}: each day is a heading and silent cards; an empty day is only a heading`, async () => {
+    it(`${mode}: one HTML message with sound, the first day with programmes selected, tabs for days with data`, async () => {
       const monday = onDay(14, 2);
-      const t = await setup(monday);
+      const t = await setup([...monday, ...onDay(17, 1)]);
       await addStar(t.db, monday[1]!.id, now);
       const run = await t.run(mode);
-      expect(run).toEqual({ sent: 5, cards: 2, skipped: 0, heldBack: 0, warned: false });
-      expect(t.sent.map((m) => m.text)).toEqual([
-        '<b>📺 PONEDJELJAK, 14. 12.</b>\n2 dokumentarca · 16–24 h',
-        buildCard(monday[0]!, false).text,
-        buildCard(monday[1]!, true).text,
-        '<b>📺 UTORAK, 15. 12.</b>\nNema dokumentaraca · 16–24 h',
-        '<b>📺 SRIJEDA, 16. 12.</b>\nNema dokumentaraca · 16–24 h',
-        '<b>📺 ČETVRTAK, 17. 12.</b>\nNema dokumentaraca · 16–24 h',
-        '<b>📺 PETAK, 18. 12.</b>\nNema dokumentaraca · 16–24 h',
-      ]);
-      expect(t.sent.map((m) => m.silent)).toEqual([false, true, true, false, false, false, false]);
-      expect(t.sent.map((m) => m.html)).toEqual([true, false, false, true, true, true, true]);
-      expect(t.sent[1]?.markup).toEqual({
-        inline_keyboard: [
-          [
-            { text: '📖 Opis', callback_data: `o:${monday[0]!.id}` },
-            { text: '☆ Spremi', callback_data: `s:${monday[0]!.id}` },
-          ],
-        ],
+      expect(run).toEqual({ sent: true, days: 5, programmes: 3, heldBack: 0, warned: false });
+      expect(t.sent).toHaveLength(1);
+      expect(t.sent[0]).toMatchObject({
+        text: `<b>PONEDJELJAK, 14. 12.</b>\n2 dokumentarca · 16–24 h\n${HINT}`,
+        silent: false,
+        html: true,
       });
-      expect(t.sent[2]?.markup).toEqual({
+      expect(t.sent[0]?.markup).toEqual({
         inline_keyboard: [
           [
-            { text: '📖 Opis', callback_data: `o:${monday[1]!.id}` },
-            { text: '⭐ Ukloni', callback_data: `u:${monday[1]!.id}` },
+            { text: '☆ 16:00 D14-1', callback_data: `s:${monday[0]!.id}` },
+            { text: 'Opis', callback_data: `v:${monday[0]!.id}` },
+          ],
+          [
+            { text: '⭐ 16:05 D14-2', callback_data: `u:${monday[1]!.id}` },
+            { text: 'Opis', callback_data: `v:${monday[1]!.id}` },
+          ],
+          [
+            { text: '• Pon', callback_data: 'd:2026-12-14' },
+            { text: 'Čet', callback_data: 'd:2026-12-17' },
           ],
         ],
       });
       expect(await t.marked()).toEqual(mode === 'cron' ? KEYS : []);
+      expect(t.logged()).toEqual([{ id: 1, kind: 'heading', for_date: '2026-12-14', scope: 'week' }]);
     });
   }
 
-  for (const [mode, cap] of [['cron', MAX_MESSAGES_CRON], ['force', MAX_MESSAGES_COMMAND]] as const) {
-    it(`${mode}: at most ${cap} messages, the last one says how many programmes were skipped`, async () => {
-      const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)));
-      const run = await t.run(mode);
-      expect(t.sent).toHaveLength(cap);
-      expect(run).toMatchObject({ sent: 5, cards: cap - 6, skipped: 50 - (cap - 6) });
-      expect(t.sent.at(-1)?.html).toBe(false);
-      expect(t.sent.at(-1)?.text).toMatch(new RegExp(`^Još ${run.skipped} emisij.*/danas`));
-      expect(t.sent.filter((m) => m.html)).toHaveLength(5);
-      // The cut is final: every day is marked, so the next hour sends nothing.
-      if (mode === 'cron') {
-        expect(await t.marked()).toEqual(KEYS);
-        expect((await t.run('cron', now + HOUR)).sent).toBe(0);
-        expect(t.sent).toHaveLength(cap);
-      }
-    });
-  }
+  it('Monday without programmes: the first day that has them is selected', async () => {
+    const t = await setup(onDay(16, 1));
+    await t.run('cron');
+    expect(t.sent[0]?.text.startsWith('<b>SRIJEDA, 16. 12.</b>')).toBe(true);
+    expect(tabs(t.sent[0]?.markup)).toEqual(['• Sri']);
+  });
 
-  it('the data warning counts towards the cap', async () => {
-    const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)), now - 48 * HOUR);
+  it('a week without documentaries (fresh data) is one message with Monday empty, and marks every day', async () => {
+    const other = prog({ start: '2026-12-14T15:00:00Z', title: 'Nije dokumentarac', channel: 'HRT 4' });
+    const t = await setup([other]);
     const run = await t.run('cron');
-    expect(run.warned).toBe(true);
-    expect(t.sent[0]).toMatchObject({ text: TEXT.staleData, html: false });
-    expect(t.sent).toHaveLength(MAX_MESSAGES_CRON);
-  });
-
-  it('worst case (messages and D1 queries together) stays at or below the 50 subrequests of Workers Free', async () => {
-    const FREE_SUBREQUESTS = 50;
-    for (const mode of ['cron', 'force'] as const) {
-      const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)), now - 48 * HOUR);
-      t.counter.queries = 0;
-      await t.run(mode);
-      // The webhook adds 2 to force: the log lookup and a navigation reply that fails (see navigation.test.ts).
-      expect(t.counter.queries).toBe(mode === 'cron' ? 10 : 3);
-      expect(t.sent.length + t.counter.queries + (mode === 'cron' ? 0 : 2)).toBe(FREE_SUBREQUESTS);
-    }
-  });
-
-  it('interrupted in the middle of a day: that day is not marked and the next run sends it whole', async () => {
-    const t = await setup([...onDay(14, 2), ...onDay(15, 3), ...onDay(16, 1)]);
-    t.state.failAt = 6; // Monday: 3 messages; Tuesday: heading, first card, then the failure.
-    await expect(t.run('cron')).rejects.toThrow('429');
-    expect(t.sent).toHaveLength(5);
-    expect(await t.marked()).toEqual(KEYS.slice(0, 1));
-    // What was sent is logged; only the complete day can be navigated to.
-    expect(t.logged()).toEqual([
-      { id: 1, kind: 'heading', for_date: '2026-12-14', scope: 'week' },
-      { id: 2, kind: 'card', for_date: '2026-12-14', scope: 'week' },
-      { id: 3, kind: 'card', for_date: '2026-12-14', scope: 'week' },
-      { id: 4, kind: 'heading', for_date: '2026-12-15', scope: null },
-      { id: 5, kind: 'card', for_date: '2026-12-15', scope: null },
-    ]);
-
-    t.state.failAt = 0;
-    t.sent.length = 0;
-    const run = await t.run('cron', now + HOUR);
-    expect(run).toMatchObject({ sent: 4, cards: 4 });
-    expect(t.sent[0]?.text).toBe('<b>📺 UTORAK, 15. 12.</b>\n3 dokumentarca · 16–24 h');
-    expect(t.sent.some((m) => m.text.includes('D14-'))).toBe(false);
+    expect(run).toMatchObject({ sent: true, days: 5, programmes: 0, warned: false });
+    expect(t.sent.map((m) => m.text)).toEqual(['<b>PONEDJELJAK, 14. 12.</b>\nNema dokumentaraca.']);
     expect(await t.marked()).toEqual(KEYS);
   });
 
-  it('a failed skipped line leaves the last day unmarked', async () => {
-    const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 10)));
-    t.state.failAt = MAX_MESSAGES_CRON;
+  it('the next hourly run sends nothing once the week is marked', async () => {
+    const t = await setup(onDay(14, 2));
+    await t.run('cron');
+    expect(await t.run('cron', now + HOUR)).toMatchObject({ sent: false });
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('shows up to 40 programmes of a day in one message, whatever the week holds', async () => {
+    const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 45)));
+    await t.run('cron');
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]?.text).toContain('45 dokumentaraca');
+    expect(t.sent[0]?.text.endsWith('Prikazano prvih 40.')).toBe(true);
+    const keyboard = (t.sent[0]!.markup as { inline_keyboard: unknown[][] }).inline_keyboard;
+    expect(keyboard).toHaveLength(41);
+    expect(keyboard.flat().length).toBeLessThanOrEqual(100);
+  });
+
+  it('equals buildListView of the same week', async () => {
+    const days = [14, 15, 16, 17, 18].map((d) => onDay(d, 2));
+    const t = await setup(days.flat());
+    await t.run('force');
+    const view = buildListView(
+      days.map((items, i) => ({ dayKey: `2026-12-${14 + i}`, items })),
+      '2026-12-14',
+      new Set(),
+      config.window,
+    );
+    expect(t.sent[0]?.text).toBe(view.text);
+  });
+});
+
+describe('runDigest: stale or missing data', () => {
+  it('stale data: the warning, then the message; empty days are held back and not marked', async () => {
+    const t = await setup([...onDay(14, 1), ...onDay(15, 1)], now - 48 * HOUR);
+    const run = await t.run('cron');
+    expect(run).toMatchObject({ sent: true, days: 2, heldBack: 3, warned: true });
+    expect(t.sent.map((m) => m.text)).toEqual([TEXT.staleData, expect.stringContaining('PONEDJELJAK')]);
+    expect(t.sent.map((m) => m.html)).toEqual([false, true]);
+    expect(await t.marked()).toEqual([...KEYS.slice(0, 2), 'digest:2026-12-14:warning'].sort());
+    // Still stale an hour later: the held-back days stay held back, nothing is sent.
+    expect((await t.run('cron', now + HOUR)).sent).toBe(false);
+    expect(t.sent).toHaveLength(2);
+  });
+
+  it('no data at all: only the warning, nothing marked but the warning', async () => {
+    const t = await setup([], now - 48 * HOUR);
+    const run = await t.run('cron');
+    expect(run).toMatchObject({ sent: false, heldBack: 5, warned: true });
+    expect(t.sent.map((m) => m.text)).toEqual([TEXT.staleData]);
+    expect(await t.marked()).toEqual(['digest:2026-12-14:warning']);
+  });
+
+  it('a failed send marks nothing, so the next hour sends the message again', async () => {
+    const t = await setup(onDay(14, 2));
+    t.state.failAt = 1;
     await expect(t.run('cron')).rejects.toThrow('429');
-    expect(await t.marked()).toEqual(KEYS.slice(0, 4));
+    expect(await t.marked()).toEqual([]);
+    t.state.failAt = 0;
+    expect((await t.run('cron', now + HOUR)).sent).toBe(true);
+    expect(t.sent).toHaveLength(1);
+    expect(await t.marked()).toEqual(KEYS);
+  });
+
+  it('worst case (messages and D1 queries together) uses 7 subrequests for cron, 4 for force', async () => {
+    for (const mode of ['cron', 'force'] as const) {
+      const t = await setup([14, 15, 16, 17, 18].flatMap((d) => onDay(d, 45)), now - 48 * HOUR);
+      t.counter.queries = 0;
+      await t.run(mode);
+      // cron: sent keys, programmes with stars and last ingest, warning mark, day marks, message log write.
+      // force: programmes with stars and last ingest, message log write. The webhook adds 2 (navigation.test.ts).
+      expect(t.counter.queries).toBe(mode === 'cron' ? 5 : 2);
+      expect(t.sent).toHaveLength(2);
+      expect(t.sent.length + t.counter.queries).toBe(mode === 'cron' ? 7 : 4);
+    }
   });
 });

@@ -3,7 +3,6 @@
 /// <reference path="../src/worker/worker-configuration.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toProgrammeRow } from '../src/core/ingest';
-import { buildCard, cardDayMessages } from '../src/core/cards';
 import {
   buildDayMessage,
   LEGACY_QUICK_BUTTONS_STARRED,
@@ -12,10 +11,11 @@ import {
   TEXT,
   UNSTARRED_MARKER,
 } from '../src/core/messages';
+import { buildDetailView, buildListView, type ScheduleDay } from '../src/core/schedule';
 import type { Programme } from '../src/core/types';
 import type { DigestConfig, TelegramEnv } from '../src/worker/env';
+import { sendView } from '../src/worker/messageLog';
 import { upsertProgrammes } from '../src/worker/store';
-import { sendDay } from '../src/worker/digest';
 import { handleTelegramWebhook } from '../src/worker/telegram';
 import {
   quickReplyKeyboard,
@@ -67,33 +67,37 @@ describe('telegramClient (fake fetch)', () => {
     ]);
   });
 
-  it('sets parse_mode only for HTML messages, never for edits', async () => {
+  it('sets parse_mode only for HTML messages and HTML edits', async () => {
     calls.length = 0;
     const api = telegramClient(TOKEN, replying(200, { ok: true, result: {} }));
     await api.sendMessage(42, '<b>Naslov</b>', undefined, false, true);
-    await api.sendMessage(42, 'Kartica', undefined, true);
-    await api.editMessageText(42, 7, 'Kartica');
+    await api.sendMessage(42, 'Obično', undefined, true);
+    await api.editMessageText(42, 7, 'Stari popis');
+    await api.editMessageText(42, 7, '<b>Raspored</b>', undefined, true);
     expect(calls.map((c) => JSON.parse(String(c.init.body)))).toEqual([
       { chat_id: 42, text: '<b>Naslov</b>', parse_mode: 'HTML' },
-      { chat_id: 42, text: 'Kartica', disable_notification: true },
-      { chat_id: 42, message_id: 7, text: 'Kartica' },
+      { chat_id: 42, text: 'Obično', disable_notification: true },
+      { chat_id: 42, message_id: 7, text: 'Stari popis' },
+      { chat_id: 42, message_id: 7, text: '<b>Raspored</b>', parse_mode: 'HTML' },
     ]);
   });
 
-  it('a day sent through the client: parse_mode with the heading only, card text unescaped', async () => {
+  it('a schedule view sent through the client: HTML with sound, buttons, labels unescaped, logged as heading', async () => {
     calls.length = 0;
-    const api = telegramClient(TOKEN, replying(200, { ok: true, result: {} }));
+    const api = telegramClient(TOKEN, replying(200, { ok: true, result: { message_id: 77 } }));
     const items = [prog({ start: '2026-12-08T17:00:00Z', title: 'Rock & <Roll>' })];
-    await sendDay(
-      api,
-      42,
-      [],
-      { dayKey: '2026-12-08', scope: 'day' },
-      cardDayMessages({ dayKey: '2026-12-08', items, total: 1 }, new Set(), { startHour: 16, endHour: 24 }),
-    );
-    const bodies = calls.map((c) => JSON.parse(String(c.init.body)) as { text: string; parse_mode?: string });
-    expect(bodies.map((b) => b.parse_mode)).toEqual(['HTML', undefined]);
-    expect(bodies[1]?.text).toContain('Rock & <Roll>');
+    const log: Parameters<typeof sendView>[2] = [];
+    const view = buildListView([{ dayKey: '2026-12-08', items }], '2026-12-08', new Set(), { startHour: 16, endHour: 24 });
+    await sendView(api, 42, log, view, { scope: 'day', forDate: '2026-12-08' });
+    const body = JSON.parse(String(calls[0]?.init.body)) as {
+      parse_mode?: string;
+      disable_notification?: boolean;
+      reply_markup: { inline_keyboard: { text: string }[][] };
+    };
+    expect(body.parse_mode).toBe('HTML');
+    expect(body.disable_notification).toBeUndefined();
+    expect(body.reply_markup.inline_keyboard[0]?.[0]?.text).toBe('☆ 18:00 Rock & <Roll>');
+    expect(log).toEqual([{ chatId: 42, telegramMessageId: 77, kind: 'heading', forDate: '2026-12-08', scope: 'day', keep: false }]);
   });
 
   it('sends the quick reply keyboard as reply_markup', async () => {
@@ -245,7 +249,7 @@ describe('handleTelegramWebhook (no schedule data)', () => {
       callback_query: { id: 'cq', from: { id: OWNER }, data: 'nope', message: { message_id: 3, chat: { id: OWNER } } },
     };
     expect(await handleTelegramWebhook(SECRET, async () => update, { db: noDb, env, config, api })).toBe(200);
-    expect(answered).toEqual([TEXT.error]);
+    expect(answered).toEqual([TEXT.staleMessage]);
   });
 });
 
@@ -476,6 +480,31 @@ describe('handleTelegramWebhook (star and view taps, fake D1)', () => {
     expect(answered).toEqual([TEXT.viewFull, TEXT.error]);
   });
 
+  it('a star tap on an old list swallows only "message is not modified" and always answers', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const answered: (string | undefined)[] = [];
+    const editFailing = (description: string): TelegramClient => ({
+      sendMessage: async () => null,
+      editMessageText: async () => {
+        throw new TelegramApiError('editMessageText', 400, description);
+      },
+      answerCallbackQuery: async (_id, text) => {
+        answered.push(text);
+      },
+      deleteMessages: async () => {},
+    });
+    const starred = new Set<string>();
+    const db = fakeDb(items, starred);
+    const kb = sentKeyboard('short', starred);
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, kb), { db, env, config, api: editFailing('Bad Request: message is not modified') });
+    expect(errors).not.toHaveBeenCalled();
+    await handleTelegramWebhook(SECRET, tap(`t:${items[0]!.id}`, kb), { db, env, config, api: editFailing('Bad Request: chat not found') });
+    // The star is written before the redraw, so its toast stays; the failed edit is logged.
+    expect(answered).toEqual([TEXT.starAdded, TEXT.starRemoved]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    errors.mockRestore();
+  });
+
   it('the view toggle on a message without programmes in its keyboard only answers', async () => {
     const { api, edits, answered } = recordingApi();
     await handleTelegramWebhook(SECRET, tap('x:full', [[{ text: '📖 Cijeli opisi', callback_data: 'x:full' }]]), {
@@ -537,33 +566,58 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
     return sent;
   }
 
-  it('/danas sends a heading with sound and silent cards in start order, no toggle row', async () => {
+  it('/danas sends one HTML schedule message with sound: today selected, tabs for the week', async () => {
     const sent = await run('/danas');
     expect(sent).toEqual([
-      { text: '<b>📺 UTORAK, 8. 12.</b>\n2 dokumentarca · 16–24 h', markup: undefined, silent: false },
-      ...today.map((p) => ({
-        text: buildCard(p, false).text,
+      {
+        text: '<b>UTORAK, 8. 12.</b>\n2 dokumentarca · 16–24 h\n<i>Tapni naslov da ga spremiš u favorite. Opis otvara cijeli opis.</i>',
         markup: {
           inline_keyboard: [
             [
-              { text: '📖 Opis', callback_data: `o:${p.id}` },
-              { text: '☆ Spremi', callback_data: `s:${p.id}` },
+              { text: '☆ 18:00 Prvi', callback_data: `s:${today[0]!.id}` },
+              { text: 'Opis', callback_data: `v:${today[0]!.id}` },
+            ],
+            [
+              { text: '☆ 19:00 Drugi', callback_data: `s:${today[1]!.id}` },
+              { text: 'Opis', callback_data: `v:${today[1]!.id}` },
+            ],
+            [
+              { text: '• Uto', callback_data: 'd:2026-12-08' },
+              { text: 'Čet', callback_data: 'd:2026-12-10' },
             ],
           ],
         },
-        silent: true,
-      })),
+        silent: false,
+      },
     ]);
   });
 
-  it('/danas on a day without programmes sends one line', async () => {
+  it('/danas on a day without programmes keeps the heading and the tabs of the other days', async () => {
     vi.setSystemTime(at('2026-12-09T12:00:00Z'));
+    expect(await run('/danas')).toEqual([
+      {
+        text: '<b>SRIJEDA, 9. 12.</b>\nNema dokumentaraca.',
+        markup: {
+          inline_keyboard: [
+            [
+              { text: '• Sri', callback_data: 'd:2026-12-09' },
+              { text: 'Čet', callback_data: 'd:2026-12-10' },
+            ],
+          ],
+        },
+        silent: false,
+      },
+    ]);
+  });
+
+  it('/danas with no programmes on any day sends the plain line without buttons', async () => {
+    vi.setSystemTime(at('2026-12-11T12:00:00Z')); // Friday: the range is Fri to Thu, nothing stored there
     expect(await run('/danas')).toEqual([{ text: 'Nema dokumentaraca.', markup: undefined, silent: false }]);
   });
 
   // Each command's output names a seeded programme, so an empty or wrong answer cannot pass.
   for (const [label, command, shows] of [
-    ['📅 Tjedan', '/digest', 'Četvrtak'],
+    ['📅 Tjedan', '/digest', 'Prvi'],
     ['📆 Danas', '/danas', 'Prvi'],
     ['⭐ Favoriti', '/tjedan', 'Četvrtak'],
     // Earlier labels on reply keyboards already in the chat (aliases until the next /start).
@@ -572,7 +626,7 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
   ] as const) {
     it(`"${label}" sends exactly what ${command} sends`, async () => {
       const viaCommand = await run(command);
-      expect(viaCommand.some((m) => m.text.includes(shows))).toBe(true);
+      expect(viaCommand.some((m) => JSON.stringify(m).includes(shows))).toBe(true);
       expect(viaCommand.some((m) => m.text === TEXT.unknown)).toBe(false);
       expect(await run(label)).toEqual(viaCommand);
       expect(await run(`  ${label} `)).toEqual(viaCommand);
@@ -580,32 +634,47 @@ describe('handleTelegramWebhook (quick buttons, SQLite D1)', () => {
   }
 });
 
-describe('handleTelegramWebhook (card taps, SQLite D1)', () => {
+describe('handleTelegramWebhook (schedule taps, SQLite D1)', () => {
   const OWNER = 5550001;
   const SECRET = 's'.repeat(64);
   const env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_WEBHOOK_SECRET: SECRET, TELEGRAM_CHAT_ID: OWNER, WEEKDAYS: [1, 2, 3, 4, 5] } as TelegramEnv;
-  const config = { window: { startHour: 16, endHour: 24 } } as DigestConfig;
-  const p = prog({ start: '2026-12-08T17:00:00Z', title: 'Prvi', desc: 'Opis.' });
+  const config: DigestConfig = {
+    channels: ['HRT 1', 'HRT 2', 'HRT 3'],
+    kinds: ['documentary'],
+    overrides: { alwaysDoc: [], alwaysShow: [] },
+    window: { startHour: 16, endHour: 24 },
+    weekdays: [1, 2, 3, 4, 5],
+    digestHour: 19,
+    dayCount: 5,
+  };
+  // Tuesday 8 Dec 2026, 13:00 in Zagreb: the range is Tue 8 to Mon 14 (weekdays only).
   const NOON = at('2026-12-08T12:00:00Z');
-  const AFTER_START = at('2026-12-08T17:30:00Z');
-  const SAVED = {
-    text: '⭐ 18:00 · HRT 2 · Prvi (Dokumentarni)',
-    keyboard: [
-      [
-        { text: '📖 Opis', callback_data: `o:${p.id}` },
-        { text: '⭐ Ukloni', callback_data: `u:${p.id}` },
-      ],
+  const AFTER_FIRST = at('2026-12-08T17:30:00Z');
+  const p1 = prog({ start: '2026-12-08T17:00:00Z', title: 'Prvi', desc: 'Opis prvog.' });
+  const p2 = prog({ start: '2026-12-08T18:00:00Z', title: 'Drugi', desc: '' });
+  const p3 = prog({ start: '2026-12-10T19:00:00Z', title: 'Četvrtak', desc: 'Opis & više.' });
+  const ALL = [p1, p2, p3];
+  const RANGE = ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-14'];
+  /** The schedule days as the handler builds them at `now` (started programmes are not listed). */
+  const days = (now = NOON): ScheduleDay[] =>
+    RANGE.map((dayKey) => ({
+      dayKey,
+      items: ALL.filter((p) => p.start > now && new Date(p.start + 3600_000).toISOString().startsWith(dayKey)),
+    }));
+  const asTelegram = (view: { text: string; keyboard: { text: string; data: string }[][] }) => ({
+    text: view.text,
+    keyboard: toInlineKeyboard(view.keyboard).inline_keyboard,
+  });
+  const listView = (selected: string, starred: string[] = [], now = NOON) =>
+    asTelegram(buildListView(days(now), selected, new Set(starred), config.window));
+  const detailView = (p: Programme, starred: boolean) => asTelegram(buildDetailView(p, starred, new Date(p.start + 3600_000).toISOString().slice(0, 10)));
+  /** A programme card from before (PR #13): description and star buttons, no "d:" or "b:". */
+  const OLD_CARD = [
+    [
+      { text: '📖 Opis', callback_data: `o:${p1.id}` },
+      { text: '☆ Spremi', callback_data: `s:${p1.id}` },
     ],
-  };
-  const UNSAVED = {
-    text: '18:00 · HRT 2 · Prvi (Dokumentarni)',
-    keyboard: [
-      [
-        { text: '📖 Opis', callback_data: `o:${p.id}` },
-        { text: '☆ Spremi', callback_data: `s:${p.id}` },
-      ],
-    ],
-  };
+  ];
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -615,242 +684,234 @@ describe('handleTelegramWebhook (card taps, SQLite D1)', () => {
     vi.useRealTimers();
   });
 
-  /** `starRow`: an existing star whose 2 h reminder was already sent. */
-  async function setup({ stored = true, starRow = false } = {}) {
+  /** `starRow`: p1 is starred and its 2 h reminder was already sent. `editError`: every edit fails with it. */
+  async function setup({ starRow = false, editError }: { starRow?: boolean; editError?: string } = {}) {
     const t = createTestD1();
-    if (stored) await upsertProgrammes(t.db, [toProgrammeRow({ programme: p, kind: 'documentary' }, NOON)]);
+    await upsertProgrammes(t.db, ALL.map((p) => toProgrammeRow({ programme: p, kind: 'documentary' }, NOON)));
     if (starRow) {
       t.sqlite
         .prepare('INSERT INTO starred (programme_id, created_at, reminded_2h_at) VALUES (?, ?, ?)')
-        .run(p.id, '2026-12-07T06:00:00.000Z', '2026-12-08T15:00:00.000Z');
+        .run(p1.id, '2026-12-07T06:00:00.000Z', '2026-12-08T15:00:00.000Z');
     }
-    const edits: unknown[] = [];
+    const edits: { text: string; keyboard: unknown; html: boolean }[] = [];
     const answered: (string | undefined)[] = [];
+    const calls = { telegram: 0 };
     const api: TelegramClient = {
       sendMessage: async () => null,
-      editMessageText: async (_chat, _msg, text, markup) => {
-        edits.push({ text, keyboard: markup?.inline_keyboard });
+      editMessageText: async (_chat, _msg, text, markup, html = false) => {
+        calls.telegram++;
+        if (editError) throw new TelegramApiError('editMessageText', 400, editError);
+        edits.push({ text, keyboard: markup?.inline_keyboard, html });
       },
       answerCallbackQuery: async (_id, text) => {
+        calls.telegram++;
         answered.push(text);
       },
       deleteMessages: async () => {},
     };
-    const tapCard = async (action: 's' | 'u', withMessage = true) => {
-      const keyboard = (action === 's' ? UNSAVED : SAVED).keyboard;
-      const message = { message_id: 7, chat: { id: OWNER }, ...(withMessage ? { reply_markup: { inline_keyboard: keyboard } } : {}) };
-      const body = async () => ({
-        update_id: 9,
-        callback_query: { id: 'cq', from: { id: OWNER }, data: `${action}:${p.id}`, message },
-      });
+    /** One tap on a message with `keyboard` (undefined: Telegram sent no reply_markup). */
+    const tap = async (data: string, keyboard: unknown) => {
+      const message = { message_id: 7, chat: { id: OWNER }, ...(keyboard === undefined ? {} : { reply_markup: { inline_keyboard: keyboard } }) };
+      const body = async () => ({ update_id: 9, callback_query: { id: 'cq', from: { id: OWNER }, data, message } });
       expect(await handleTelegramWebhook(SECRET, body, { db: t.db, env, config, api })).toBe(200);
     };
     const stars = () => t.sqlite.prepare('SELECT * FROM starred').all().map((r) => ({ ...r }));
-    return { edits, answered, tapCard, stars };
+    /** D1 queries plus Telegram calls since the last reset: the subrequests of the taps. */
+    const subrequests = () => t.counter.queries + calls.telegram;
+    const reset = () => {
+      t.counter.queries = 0;
+      calls.telegram = 0;
+    };
+    return { edits, answered, tap, stars, subrequests, reset };
   }
 
-  it('saves and removes, redrawing the card each time', async () => {
-    const t = await setup();
-    await t.tapCard('s');
-    expect(t.stars()).toHaveLength(1);
-    await t.tapCard('u');
-    expect(t.stars()).toEqual([]);
-    expect(t.edits).toEqual([SAVED, UNSAVED]);
-    expect(t.answered).toEqual(['⭐ Spremljeno', 'Uklonjeno']);
-  });
+  describe('star in the list', () => {
+    it('saves and removes, redrawing the list as HTML with the toast each time', async () => {
+      const t = await setup();
+      await t.tap(`s:${p1.id}`, listView('2026-12-08').keyboard);
+      expect(t.stars()).toHaveLength(1);
+      await t.tap(`u:${p1.id}`, listView('2026-12-08', [p1.id]).keyboard);
+      expect(t.stars()).toEqual([]);
+      expect(t.edits).toEqual([
+        { ...listView('2026-12-08', [p1.id]), html: true },
+        { ...listView('2026-12-08'), html: true },
+      ]);
+      expect(t.answered).toEqual(['⭐ Spremljeno u favorite', 'Uklonjeno iz favorita']);
+    });
 
-  it('stale "Spremi" card of a saved programme keeps the star row untouched and is redrawn as saved', async () => {
-    const t = await setup({ starRow: true });
-    const before = t.stars();
-    await t.tapCard('s');
-    await t.tapCard('s');
-    expect(t.stars()).toEqual(before);
-    expect(before[0]).toMatchObject({ created_at: '2026-12-07T06:00:00.000Z', reminded_2h_at: '2026-12-08T15:00:00.000Z' });
-    expect(t.edits).toEqual([SAVED, SAVED]);
-    expect(t.answered).toEqual(['⭐ Spremljeno', '⭐ Spremljeno']);
-  });
+    it('a programme of another day redraws that day', async () => {
+      const t = await setup();
+      await t.tap(`s:${p3.id}`, listView('2026-12-10').keyboard);
+      expect(t.edits).toEqual([{ ...listView('2026-12-10', [p3.id]), html: true }]);
+    });
 
-  it('stale "ukloni" card of an unsaved programme stays unsaved and is redrawn', async () => {
-    const t = await setup();
-    await t.tapCard('u');
-    expect(t.stars()).toEqual([]);
-    expect(t.edits).toEqual([UNSAVED]);
-    expect(t.answered).toEqual(['Uklonjeno']);
-  });
-
-  it('started programme: saving is refused, removing still works', async () => {
-    vi.setSystemTime(AFTER_START);
-    const fresh = await setup();
-    await fresh.tapCard('s');
-    expect(fresh.stars()).toEqual([]);
-    expect(fresh.answered).toEqual(['Već je počelo']);
-    expect(fresh.edits).toEqual([UNSAVED]);
-
-    const saved = await setup({ starRow: true });
-    await saved.tapCard('u');
-    expect(saved.stars()).toEqual([]);
-    expect(saved.edits).toEqual([UNSAVED]);
-    expect(saved.answered).toEqual(['Uklonjeno']);
-  });
-
-  it('programme gone: existing toast, no edit; a leftover star can still be removed', async () => {
-    const gone = await setup({ stored: false });
-    await gone.tapCard('s');
-    await gone.tapCard('u');
-    expect(gone.answered).toEqual(['Taj termin više ne postoji', 'Taj termin više ne postoji']);
-    expect(gone.edits).toEqual([]);
-
-    const leftover = await setup({ stored: false, starRow: true });
-    await leftover.tapCard('u');
-    expect(leftover.stars()).toEqual([]);
-    expect(leftover.answered).toEqual(['Uklonjeno']);
-    expect(leftover.edits).toEqual([]);
-  });
-});
-
-describe('handleTelegramWebhook (card description views, SQLite D1)', () => {
-  const OWNER = 5550001;
-  const SECRET = 's'.repeat(64);
-  const env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_WEBHOOK_SECRET: SECRET, TELEGRAM_CHAT_ID: OWNER, WEEKDAYS: [1, 2, 3, 4, 5] } as TelegramEnv;
-  const config = { window: { startHour: 16, endHour: 24 } } as DigestConfig;
-  const long = 'riječ '.repeat(30).trim();
-  const p = prog({ start: '2026-12-08T17:00:00Z', title: 'Prvi', desc: long });
-  const NOON = at('2026-12-08T12:00:00Z');
-  type Keyboard = { text: string; callback_data: string }[][];
-
-  /** The card as Telegram gets it. */
-  const card = (starred: boolean, view: 'closed' | 'open') => {
-    const { text, keyboard } = buildCard(p, starred, view);
-    return { text, keyboard: toInlineKeyboard(keyboard).inline_keyboard };
-  };
-  const ONE_BUTTON: Keyboard = [[{ text: '☆ Spremi u favorite', callback_data: `s:${p.id}` }]];
-  const ONE_BUTTON_SAVED: Keyboard = [[{ text: '⭐ Spremljeno · ukloni', callback_data: `u:${p.id}` }]];
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOON);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  async function setup({ stored = true, starred = false, editError }: { stored?: boolean; starred?: boolean; editError?: string } = {}) {
-    const t = createTestD1();
-    if (stored) await upsertProgrammes(t.db, [toProgrammeRow({ programme: p, kind: 'documentary' }, NOON)]);
-    if (starred) {
-      t.sqlite.prepare('INSERT INTO starred (programme_id, created_at) VALUES (?, ?)').run(p.id, '2026-12-07T06:00:00.000Z');
-    }
-    const edits: { text: string; keyboard: Keyboard | undefined }[] = [];
-    const answered: (string | undefined)[] = [];
-    const api: TelegramClient = {
-      sendMessage: async () => null,
-      editMessageText: async (_chat, _msg, text, markup) => {
-        if (editError !== undefined) throw new TelegramApiError('editMessageText', 400, editError);
-        edits.push({ text, keyboard: markup?.inline_keyboard });
-      },
-      answerCallbackQuery: async (_id, text) => {
-        answered.push(text);
-      },
-      deleteMessages: async () => {},
-    };
-    /** Taps `action` on a message showing `keyboard` (undefined: Telegram no longer gives it). */
-    const tap = async (action: 's' | 'u' | 'o' | 'c', keyboard: Keyboard | undefined) => {
-      const message = { message_id: 7, chat: { id: OWNER }, ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}) };
-      const body = async () => ({
-        update_id: 9,
-        callback_query: { id: 'cq', from: { id: OWNER }, data: `${action}:${p.id}`, message },
-      });
-      expect(await handleTelegramWebhook(SECRET, body, { db: t.db, env, config, api })).toBe(200);
-    };
-    const stars = () => t.sqlite.prepare('SELECT * FROM starred').all().map((r) => ({ ...r }));
-    return { edits, answered, tap, stars };
-  }
-
-  it('opens and closes without a toast, keeps the star and writes nothing', async () => {
-    for (const starred of [false, true]) {
-      const t = await setup({ starred });
+    it('a repeated save keeps the star row (and its reminder state) untouched', async () => {
+      const t = await setup({ starRow: true });
       const before = t.stars();
-      await t.tap('o', card(starred, 'closed').keyboard);
-      await t.tap('c', card(starred, 'open').keyboard);
-      expect(t.edits).toEqual([card(starred, 'open'), card(starred, 'closed')]);
+      await t.tap(`s:${p1.id}`, listView('2026-12-08').keyboard);
+      expect(t.stars()).toEqual(before);
+      expect(t.edits).toEqual([{ ...listView('2026-12-08', [p1.id]), html: true }]);
+      expect(t.answered).toEqual([TEXT.starAdded]);
+    });
+
+    it('a removal of an unsaved programme writes nothing and redraws', async () => {
+      const t = await setup();
+      await t.tap(`u:${p1.id}`, listView('2026-12-08', [p1.id]).keyboard);
+      expect(t.stars()).toEqual([]);
+      expect(t.edits).toEqual([{ ...listView('2026-12-08'), html: true }]);
+      expect(t.answered).toEqual([TEXT.starRemoved]);
+    });
+
+    it('started programme: "Već je počelo", no star, the list is redrawn without it', async () => {
+      const t = await setup();
+      vi.setSystemTime(AFTER_FIRST);
+      await t.tap(`s:${p1.id}`, listView('2026-12-08').keyboard);
+      expect(t.stars()).toEqual([]);
+      expect(t.answered).toEqual([TEXT.programmeStarted]);
+      expect(t.edits).toEqual([{ ...listView('2026-12-08', [], AFTER_FIRST), html: true }]);
+      expect(JSON.stringify(t.edits)).not.toContain('Prvi');
+    });
+
+    it('missing programme: toast, no edit, no write', async () => {
+      const t = await setup();
+      const gone = prog({ start: '2026-12-08T20:00:00Z', title: 'Nema' });
+      await t.tap(`s:${gone.id}`, listView('2026-12-08').keyboard);
+      expect(t.answered).toEqual([TEXT.programmeMissing]);
+      expect(t.edits).toEqual([]);
+      expect(t.stars()).toEqual([]);
+    });
+
+    it('uses 4 subrequests: one read batch, one write, one edit, one answer', async () => {
+      const t = await setup();
+      t.reset();
+      await t.tap(`s:${p1.id}`, listView('2026-12-08').keyboard);
+      expect(t.subrequests()).toBe(4);
+    });
+  });
+
+  describe('star in the detail view', () => {
+    it('saves and removes, staying in the detail view', async () => {
+      const t = await setup();
+      await t.tap(`s:${p1.id}`, detailView(p1, false).keyboard);
+      await t.tap(`u:${p1.id}`, detailView(p1, true).keyboard);
+      expect(t.edits).toEqual([
+        { ...detailView(p1, true), html: true },
+        { ...detailView(p1, false), html: true },
+      ]);
+      expect(t.edits[0]?.text).toContain('\nSpremljeno u favorite\n');
+      expect(t.answered).toEqual([TEXT.starAdded, TEXT.starRemoved]);
+      expect(t.stars()).toEqual([]);
+    });
+
+    it('started programme: refused, the detail view is redrawn unsaved', async () => {
+      const t = await setup();
+      vi.setSystemTime(AFTER_FIRST);
+      await t.tap(`s:${p1.id}`, detailView(p1, false).keyboard);
+      expect(t.answered).toEqual([TEXT.programmeStarted]);
+      expect(t.edits).toEqual([{ ...detailView(p1, false), html: true }]);
+    });
+  });
+
+  describe('open, back and day tabs (never write)', () => {
+    it('"v:" opens the detail view without a toast, also without a description', async () => {
+      const t = await setup({ starRow: true });
+      const before = t.stars();
+      await t.tap(`v:${p1.id}`, listView('2026-12-08', [p1.id]).keyboard);
+      await t.tap(`v:${p2.id}`, listView('2026-12-08', [p1.id]).keyboard);
+      expect(t.edits).toEqual([
+        { ...detailView(p1, true), html: true },
+        { ...detailView(p2, false), html: true },
+      ]);
+      expect(t.edits[1]?.text).toBe('<b>19:00 · HRT 2 · Drugi</b>\nNije u favoritima');
       expect(t.answered).toEqual([undefined, undefined]);
       expect(t.stars()).toEqual(before);
-    }
-  });
+    });
 
-  it('a star tap on an open card keeps it open, on a closed card closed', async () => {
-    for (const view of ['open', 'closed'] as const) {
+    it('"v:" on a programme that is gone: toast, no edit', async () => {
       const t = await setup();
-      await t.tap('s', card(false, view).keyboard);
-      await t.tap('u', card(true, view).keyboard);
-      expect(t.edits).toEqual([card(true, view), card(false, view)]);
-      expect(t.answered).toEqual(['⭐ Spremljeno', 'Uklonjeno']);
+      await t.tap(`v:${prog({ start: '2026-12-08T20:00:00Z' }).id}`, listView('2026-12-08').keyboard);
+      expect(t.answered).toEqual([TEXT.programmeMissing]);
+      expect(t.edits).toEqual([]);
+    });
+
+    it('"b:" goes back to the programme\'s day, "d:" switches the day, with the stars from D1', async () => {
+      const t = await setup({ starRow: true });
+      await t.tap('b:2026-12-08', detailView(p1, true).keyboard);
+      await t.tap('d:2026-12-10', listView('2026-12-08', [p1.id]).keyboard);
+      expect(t.edits).toEqual([
+        { ...listView('2026-12-08', [p1.id]), html: true },
+        { ...listView('2026-12-10', [p1.id]), html: true },
+      ]);
+      expect(t.edits[1]?.text.startsWith('<b>ČETVRTAK, 10. 12.</b>')).toBe(true);
+      expect(t.answered).toEqual([undefined, undefined]);
+    });
+
+    it('a past day (old message) falls back to the first day with programmes', async () => {
+      const t = await setup();
+      await t.tap('d:2026-12-01', listView('2026-12-08').keyboard);
+      expect(t.edits).toEqual([{ ...listView('2026-12-08'), html: true }]);
+    });
+
+    it('"v:", "b:" and "d:" use 3 subrequests: one read batch, one edit, one answer', async () => {
+      const t = await setup();
+      for (const [data, keyboard] of [
+        [`v:${p1.id}`, listView('2026-12-08').keyboard],
+        ['b:2026-12-08', detailView(p1, false).keyboard],
+        ['d:2026-12-10', listView('2026-12-08').keyboard],
+      ] as const) {
+        t.reset();
+        await t.tap(data, keyboard);
+        expect(t.subrequests()).toBe(3);
+      }
+    });
+  });
+
+  describe('"message is not modified" (400) is a success on every edit', () => {
+    const NOT_MODIFIED = 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same';
+    for (const [name, data, keyboard, toast] of [
+      ['save in the list', `s:${p1.id}`, () => listView('2026-12-08').keyboard, TEXT.starAdded],
+      ['remove in the list', `u:${p1.id}`, () => listView('2026-12-08', [p1.id]).keyboard, TEXT.starRemoved],
+      ['save in the detail view', `s:${p1.id}`, () => detailView(p1, false).keyboard, TEXT.starAdded],
+      ['remove in the detail view', `u:${p1.id}`, () => detailView(p1, true).keyboard, TEXT.starRemoved],
+      ['"v:"', `v:${p1.id}`, () => listView('2026-12-08').keyboard, undefined],
+      ['"b:"', 'b:2026-12-08', () => detailView(p1, false).keyboard, undefined],
+      ['"d:" (the selected day tapped again)', 'd:2026-12-08', () => listView('2026-12-08').keyboard, undefined],
+    ] as const) {
+      it(`${name}: the normal answer and nothing logged; another edit error is logged`, async () => {
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const same = await setup({ editError: NOT_MODIFIED });
+        await same.tap(data, keyboard());
+        expect(same.answered).toEqual([toast]);
+        expect(errors).not.toHaveBeenCalled();
+        const failed = await setup({ editError: 'Bad Request: chat not found' });
+        await failed.tap(data, keyboard());
+        // A star is written before the redraw, so its toast stays; the views have nothing else to say.
+        expect(failed.answered).toEqual([toast ?? TEXT.error]);
+        expect(errors).toHaveBeenCalledTimes(1);
+        errors.mockRestore();
+      });
     }
   });
 
-  it('double and stale taps end in the state the button names, with the star from D1', async () => {
-    const t = await setup({ starred: true });
-    // The message still shows the unsaved closed card.
-    const stale = card(false, 'closed').keyboard;
-    await t.tap('o', stale);
-    await t.tap('o', stale);
-    expect(t.edits).toEqual([card(true, 'open'), card(true, 'open')]);
-    expect(t.stars()).toHaveLength(1);
-  });
+  describe('old messages', () => {
+    it('a programme card from before: stale toast, no edit, no write, one subrequest', async () => {
+      const t = await setup();
+      for (const data of [`s:${p1.id}`, `o:${p1.id}`, `c:${p1.id}`]) {
+        t.reset();
+        await t.tap(data, OLD_CARD);
+        expect(t.subrequests()).toBe(1);
+      }
+      await t.tap(`u:${p1.id}`, [[{ text: '⭐ Ukloni', callback_data: `u:${p1.id}` }]]);
+      expect(t.answered).toEqual(Array(4).fill('Ova poruka je zastarjela, otvori raspored ponovno'));
+      expect(t.edits).toEqual([]);
+      expect(t.stars()).toEqual([]);
+    });
 
-  it('without a keyboard a star tap falls back to the closed view; "o:" still opens', async () => {
-    const t = await setup();
-    await t.tap('s', undefined);
-    await t.tap('o', undefined);
-    expect(t.edits).toEqual([card(true, 'closed'), card(true, 'open')]);
-  });
-
-  it('old one-button cards keep working and are redrawn in the new layout, closed', async () => {
-    const t = await setup();
-    await t.tap('s', ONE_BUTTON);
-    await t.tap('u', ONE_BUTTON_SAVED);
-    expect(t.edits).toEqual([card(true, 'closed'), card(false, 'closed')]);
-    expect(t.answered).toEqual(['⭐ Spremljeno', 'Uklonjeno']);
-  });
-
-  it('started programme: a refused save redraws the unsaved card in its view; the description still opens', async () => {
-    vi.setSystemTime(at('2026-12-08T17:30:00Z'));
-    const t = await setup();
-    await t.tap('s', card(false, 'open').keyboard);
-    await t.tap('s', ONE_BUTTON);
-    await t.tap('o', card(false, 'closed').keyboard);
-    expect(t.edits).toEqual([card(false, 'open'), card(false, 'closed'), card(false, 'open')]);
-    expect(t.answered).toEqual(['Već je počelo', 'Već je počelo', undefined]);
-    expect(t.stars()).toEqual([]);
-  });
-
-  it('programme gone: "o:" and "c:" answer with the toast and do not edit', async () => {
-    const t = await setup({ stored: false });
-    await t.tap('o', card(false, 'closed').keyboard);
-    await t.tap('c', card(false, 'open').keyboard);
-    expect(t.answered).toEqual(['Taj termin više ne postoji', 'Taj termin više ne postoji']);
-    expect(t.edits).toEqual([]);
-  });
-
-  it('"message is not modified" is silent; another edit error gets the error toast', async () => {
-    const same = await setup({ editError: 'Bad Request: message is not modified' });
-    await same.tap('o', card(false, 'open').keyboard);
-    expect(same.answered).toEqual([undefined]);
-    const failed = await setup({ editError: 'Bad Request: chat not found' });
-    await failed.tap('o', card(false, 'closed').keyboard);
-    expect(failed.answered).toEqual([TEXT.error]);
-  });
-
-  it('cards from PR #12 (short description, other labels): the "c:" button decides whether a star tap keeps it open', async () => {
-    const t = await setup();
-    const pr12 = (label: string, data: string): Keyboard => [
-      [
-        { text: label, callback_data: data },
-        { text: '☆ Spremi', callback_data: `s:${p.id}` },
-      ],
-    ];
-    await t.tap('s', pr12('📖 Cijeli opis', `o:${p.id}`));
-    await t.tap('s', pr12('Skrati opis', `c:${p.id}`));
-    expect(t.edits).toEqual([card(true, 'closed'), card(true, 'open')]);
+    it('a message without a keyboard is stale too', async () => {
+      const t = await setup();
+      await t.tap(`s:${p1.id}`, undefined);
+      expect(t.answered).toEqual([TEXT.staleMessage]);
+      expect(t.stars()).toEqual([]);
+    });
   });
 });

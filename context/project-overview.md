@@ -72,8 +72,11 @@ Out of scope for v1: see the spec's Constraints and `context/new-feature-list.md
   skipped after 24 h. Pure planning in `src/core/reminders.ts` and `planStarChanges` in `src/core/prune.ts`.
 - Message log (`messages`, migration `0003`): ids, kind and day of every message in the chat, written in one batch per
   run. The nightly cleanup deletes the chat except the newest `/start` reply; a second `/danas` or `/digest` replies to
-  the logged heading instead of sending the schedule again. Rules in `src/core/messageLog.ts`. The worst cron, `/digest`
-  and `/danas` runs use exactly 50 subrequests (Workers Free limit), so an extra query needs a lower message cap.
+  the logged schedule message instead of sending it again. Rules in `src/core/messageLog.ts`.
+- Single-message schedule (`src/core/schedule.ts`, replaces the programme cards): `/danas`, `/digest` and the Sunday
+  digest send one HTML message with a list view (star and `Opis` button per programme, day tabs) that taps edit in place
+  (`s:`/`u:` star, `v:` detail, `b:`/`d:` day; view read from the keyboard). Cards from before get a stale toast; old
+  lists (`t:`/`x:`) still work. Worst cases: star tap 4, other taps 3, `/digest` 6, Sunday cron 7 subrequests (tested).
 - Git repository on GitHub (private), CI in `.github/workflows/ci.yml` (typecheck, lint, test, build), daily ingest in `.github/workflows/ingest.yml`.
 - Cloudflare Worker in `src/worker` (Hono, `POST /ingest`, D1 via `migrations/`); the ingest script in `scripts/ingest.ts` runs in Actions. Shared pure logic in `src/core`, tests in `test/`.
 - Worker CPU (Free: 10 ms per request): the Worker uses `zod/mini` and `minify`, does not use grammY (a minimal fetch client instead; grammY measured 22-34 ms cold), and the script sends one POST per (channel, Zagreb day), 15 a day (Phase 2; one POST per day measured 11-12 ms cold). Keep Worker-reachable code free of full `zod`. Measured Phase 2: Telegram 5-9 ms, cold star tap 14 ms (accepted, rare), cold ingest 10 ms. Phase 3: idle minute 0-3 ms, reminder run 4 ms; spikes over 10 ms (cold star tap 21 ms, cold ingest 36 ms) with every run ok, while a local main-vs-branch comparison showed +3% cold and +0.1 ms warm, so accepted with monitoring; check Workers Metrics > Errors > Exceeded CPU Time Limits around 2026-12-15, first remedy Ingest retry (`context/new-feature-list.md`).

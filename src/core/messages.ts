@@ -60,7 +60,7 @@ export function programmeCallbackData(prefix: string, programmeId: string): stri
   return data;
 }
 
-/** List button: "t:<channelId>|<startUtcIso>" toggles the star. Only list messages use it; cards see cards.ts. */
+/** List button: "t:<channelId>|<startUtcIso>" toggles the star. Only old list messages use it; the schedule view see schedule.ts. */
 export const starCallbackData = (programmeId: string): string => programmeCallbackData(STAR_PREFIX, programmeId);
 
 export function parseStarCallback(data: string): string | null {
@@ -172,7 +172,7 @@ function toggleRow(view: DayView): KeyboardButton[] {
 }
 
 /**
- * One list message for one day. The Worker no longer sends it (see cards.ts) and only redraws old ones with it; the
+ * One list message for one day. The Worker no longer sends it (see schedule.ts) and only redraws old ones with it; the
  * Node prototype still sends it. Short view: descriptions cut to DESC_MAX_CHARS. Full view: whole descriptions; if
  * the text would exceed the limit, all descriptions are first cut evenly to one computed budget. Last resort for
  * both views: descriptions are dropped, then items are cut from the end and a footer says how many. Items beyond
@@ -289,20 +289,32 @@ export const TEXT = {
     `⚠️ Maknuto iz rasporeda: ${p.title} (${p.channel}, ${formatTime(p.start)}). Zvjezdica je uklonjena.`,
   start:
     'Bok! Svake nedjelje u 19 h šaljem dokumentarce s HRT 1, 2 i 3 za radne dane (16–24 h). ' +
-    `Tapni ${UNSTARRED_MARKER} Spremi kod onih koje želiš gledati.\n\n` +
+    'Tapni naslov emisije da je spremiš u favorite.\n\n' +
     '/danas – današnji dokumentarci koji tek dolaze\n' +
     '/tjedan – tvoje označene emisije koje tek dolaze\n' +
     '/digest – pregled za sljedećih 5 radnih dana, odmah\n\n' +
     'Ili koristi gumbe ispod polja za poruku.',
   unknown: 'Ne razumijem. Naredbe: /danas, /tjedan, /digest, /start.',
   weekend: 'Danas je vikend, bot prati samo radne dane.',
-  /** Sent as a reply to a schedule that is already in the chat. */
-  navigateToday: 'Današnji raspored ↑',
-  navigateWeek: 'Tjedni raspored ↑',
+  /** Sent as a reply to a schedule that is already in the chat. Telegram HTML (no inserted values). */
+  navigateToday: '<b>↑ ↑ ↑ Raspored je gore ↑ ↑ ↑</b>\nTapni plavi citat iznad i chat skoči na njega.',
+  navigateWeek: '<b>↑ ↑ ↑ Tjedni raspored je gore ↑ ↑ ↑</b>\nTapni plavi citat iznad i chat skoči na njega.',
   staleData: 'Raspored nije svježe učitan, pa pregled može biti nepotpun. Provjeri dnevni ingest u GitHub Actions.',
-  starAdded: `${STARRED_MARKER} Spremljeno`,
-  starRemoved: 'Uklonjeno',
-  programmeMissing: 'Taj termin više ne postoji',
+  starAdded: `${STARRED_MARKER} Spremljeno u favorite`,
+  starRemoved: 'Uklonjeno iz favorita',
+  programmeMissing: 'Emisija više ne postoji',
+  /** A tap on a message from before the schedule view (programme cards). */
+  staleMessage: 'Ova poruka je zastarjela, otvori raspored ponovno',
+  /** Schedule view (src/core/schedule.ts). */
+  listHint: 'Tapni naslov da ga spremiš u favorite. Opis otvara cijeli opis.',
+  emptyDay: 'Nema dokumentaraca.',
+  listCapped: (shown: number): string => `Prikazano prvih ${shown}.`,
+  detailStarred: 'Spremljeno u favorite',
+  detailUnstarred: 'Nije u favoritima',
+  buttonDescription: 'Opis',
+  buttonSave: `${STARRED_MARKER} Spremi u favorite`,
+  buttonRemove: `${UNSTARRED_MARKER} Ukloni iz favorita`,
+  buttonBack: '← Natrag na popis',
   programmeStarted: 'Već je počelo',
   error: 'Nešto nije uspjelo, pokušaj ponovno.',
   viewFullButton: '📖 Cijeli opisi',
